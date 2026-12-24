@@ -55,7 +55,7 @@ export function md(text, max = 200) {
  * @returns {object} the lists and counts of one run
  */
 export function newReport() {
-  return { malware: [], wrong: [], missing: [], vulnerable: [], clean: 0, gaps: new Map(), notChecked: 0, notAccepted: 0, files: [], sent: 0 }
+  return { malware: [], wrong: [], missing: [], vulnerable: [], noted: [], clean: 0, gaps: new Map(), notChecked: 0, notAccepted: 0, files: [], sent: 0 }
 }
 
 /**
@@ -74,6 +74,25 @@ export function gap(report, group, why, name = '', accepted = false) {
   report.gaps.set(key, row)
   report.notChecked++
   if (!accepted) report.notAccepted++
+}
+
+/**
+ * Takes the facts for the report out of one verdict: the ages, the proposed version, and the notes of the service.
+ * @param {object} verdict one verdict of the service; any field can be missing
+ * @returns {{reason: unknown, age: unknown, use: unknown, useAge: unknown, note: string}} the facts
+ */
+export function factsOf(verdict) {
+  const pinned = Array.isArray(verdict.version_facts) ? verdict.version_facts.find((f) => f?.role === 'pinned') : undefined
+  const notes = [verdict.use_note, verdict.age_note, ...(Array.isArray(verdict.warnings) ? verdict.warnings : [])]
+  if (verdict.verdict === 'vulnerable') notes.unshift('the service names no version to use instead')
+  return { reason: verdict.reason, age: pinned?.age, use: verdict.use, useAge: verdict.use_age, note: notes.filter(Boolean).join('; ') }
+}
+
+/** What the first line of a passed run says about findings that do not fail the job. */
+function passedWith(report) {
+  const found = [[report.malware, 'malware'], [report.wrong, 'pointing to another package'], [report.missing, 'not existing'], [report.vulnerable, 'vulnerable']]
+    .filter(([list]) => list.length).map(([list, word]) => `${list.length} ${word}`)
+  return found.length ? `Listed below, but \`fail-on\` does not fail the job for it: ${found.join(', ')}.` : 'No problem found in what was checked.'
 }
 
 /**
@@ -126,7 +145,7 @@ const many = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
 export function summaryOf(report, config, outcome) {
   const open = report.notChecked ? `, ${report.notChecked} not checked` : ''
   const out = Object.assign(['## Vordix Security: dependency check', ''], { size: 5000 })
-  out.push(outcome.failed ? `**Failed${open}.** ${outcome.why.join('; ')}.` : `**Passed${open}.** No finding that \`fail-on\` counts.`, '')
+  out.push(outcome.failed ? `**Failed${open}.** ${outcome.why.join('; ')}.` : `**Passed${open}.** ${passedWith(report)}`, '')
   out.push(`Looked at ${many(report.files.length, 'changed lockfile')}; sent ${many(report.sent, 'new or changed package')} (ecosystem, name and version only) to security.vordix.ai. `
     + `\`fail-on\`: ${md([...config.failOn].join(', '))}. \`fail-closed\`: ${config.failClosed}.`, '')
   if (!report.files.length) out.push(report.notChecked ? 'No changed lockfile could be read. The table "Not checked" says why.' : 'No supported lockfile changed. Nothing was checked.', '')
@@ -134,7 +153,9 @@ export function summaryOf(report, config, outcome) {
   table(out, `Malware (${report.malware.length})`, report.malware, ['Package', 'Version', 'Reason'], cells)
   table(out, `The lockfile entry points to another package (${report.wrong.length})`, report.wrong, ['File', 'Entry', 'Version', 'Points to'], (p) => [md(p.path), md(p.name, 320), md(p.version), md(p.wrong, 320)])
   if (report.missing.length) table(out, `Does not exist (${report.missing.length})`, report.missing, ['Package', 'Version', 'Reason. Private package? Add it to `skip`'], cells)
-  table(out, `Vulnerable (${report.vulnerable.length})`, report.vulnerable, ['Package', 'Version', 'Reason', 'Use instead'], (p) => [...cells(p), md(p.use ?? '-')])
+  table(out, `Vulnerable (${report.vulnerable.length})`, report.vulnerable, ['Package', 'Version', 'Age', 'Reason', 'Proposed version', 'Age of that version', 'Note'],
+    (p) => [md(p.name, 320), md(p.version), md(p.age ?? '-'), md(p.reason ?? ''), md(p.use ?? '-'), md(p.useAge ?? '-'), md(p.note || '-', 600)])
+  table(out, `No known problem, but note (${report.noted.length})`, report.noted, ['Package', 'Version', 'Age', 'Note'], (p) => [md(p.name, 320), md(p.version), md(p.age ?? '-'), md(p.note, 600)])
   table(out, `Not checked (${report.notChecked})`, [...report.gaps.values()], ['Where', 'Why', 'Count', 'Names'], gapCells)
   table(out, 'Changed lockfiles', report.files, ['File', 'Entries', 'New or changed', 'Compared with'], (f) => [md(f.path), f.entries, f.fresh, md(f.before)])
   out.push(`${many(report.clean, 'package')} with no known problem. That means our sources list nothing. It is not proof of safety.`, '')

@@ -136,8 +136,13 @@ and keep a package from being checked. Such a package is named in the summary: r
 
 The first line says "Passed" or "Failed" and how much was not checked. When the job passes with something not checked,
 it also shows one warning. Below are the findings, the table "Not checked" with the file, the reason and the names (up
-to 200 per reason, then the number of the others), and the changed lockfiles with the number of entries. When the
-summary gets too large for GitHub, it says how many rows are missing. All text that comes from a file or from the
+to 200 per reason, then the number of the others), and the changed lockfiles with the number of entries.
+
+For each vulnerable package the summary states the facts: the version and its age, the known vulnerabilities, the version
+to use instead and its age, and a note with the reason. The table "No known problem, but note" names packages that are
+very new (released less than 3 days ago), deprecated, or have other versions reported as malware. It never fails the job.
+
+When the summary gets too large for GitHub, it says how many rows are missing. All text that comes from a file or from the
 service is escaped. Of an address with `://` only the scheme and the host are shown (and the name in `#egg=`), because
 the rest can hold a password.
 

@@ -20,7 +20,7 @@ import { posix } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { NotReadable, isRequirements, isSupported, parseLockfile, requirementsOptions } from './lockfiles.mjs'
 import { SETTINGS_FILES, parseSettings } from './registry-settings.mjs'
-import { clean, decide, gap, newReport, summaryOf } from './report.mjs'
+import { clean, decide, factsOf, gap, newReport, summaryOf } from './report.mjs'
 import { Repository } from './repository.mjs'
 
 const MAX_PACKAGES = 600 // sent per run; 40 requests of 15
@@ -184,11 +184,14 @@ function applyVerdicts(report, sent, verdicts) {
     const sharing = sent.filter((x) => mine.some((v) => isAbout(v, x))).length
     const open = mine.find((v) => v.verdict !== 'no_known_problem')
     if (kind) {
-      const v = mine.find((x) => KINDS[x.verdict] === kind)
-      report[kind].push({ ...e, reason: v.reason, use: v.use })
+      report[kind].push({ ...e, ...factsOf(mine.find((x) => KINDS[x.verdict] === kind)) })
     } else if (mine.length < sharing || !mine.length) gap(report, 'service', 'no verdict in the answer', `${e.name}@${e.version}`)
     else if (open) gap(report, 'service', `${open.verdict === 'not_known' ? 'not known to the service' : 'not checked'}: ${clean(open.reason, 120)}`, `${e.name}@${e.version}`)
-    else report.clean++
+    else {
+      report.clean++
+      const facts = mine.map(factsOf).find((f) => f.note)
+      if (facts) report.noted.push({ ...e, ...facts })
+    }
   }
   for (const v of verdicts) if (v?.verdict === 'do_not_install' && !used.has(v)) report.malware.push({ name: String(v.package), version: '?', reason: `${v.reason} (this name matches no package that was sent)` })
 }

@@ -328,6 +328,34 @@ describe('hostile input', () => {
     assert.ok(!out.summary.includes('<script>') && !out.summary.includes('::warning') && !out.summary.includes('](http'))
   })
 
+  it('states the facts: ages, the proposed version, the note; and names a clean package that is very new', async () => {
+    const facts = (age) => [{ version: '9.9.9', role: 'target', age: '8 months' }, { version: '1.0.0', role: 'pinned', age }]
+    const answers = {
+      old: { verdict: 'use_instead', reason: '5 known vulnerabilities, worst critical', use: '9.9.9', use_age: '8 months', use_note: '9.9.9 clears all 5', version_facts: facts('7 years') },
+      stuck: { verdict: 'vulnerable', reason: '1 known vulnerability, worst medium', warnings: ['version 1.0.0 is deprecated'] },
+      young: { verdict: 'no_known_problem', age_note: '1.0.0 was released 7 hours ago', version_facts: facts('7 hours') },
+      plain: { verdict: 'no_known_problem', version_facts: facts('2 years') },
+      odd: { verdict: 'no_known_problem', version_facts: 'x', warnings: 'x' },
+    }
+    const s = await stub((p, res) => reply(res, p.map((x) => ({ package: label(x), ...answers[x.name] }))))
+    const r = repo({ head: { 'package-lock.json': npmLock(Object.fromEntries(Object.keys(answers).map((n) => [n, '1.0.0']))) } })
+    const out = await run({ ...r.env, VORDIX_SECURITY_URL: s.url }, { cwd: r.dir })
+    const text = out.summary.replace(/\\(.)/g, '$1')
+    assert.equal(out.code, 0)
+    assert.match(text, /\*\*Passed\.\*\* Listed below, but `fail-on` does not fail the job for it: 2 vulnerable\./)
+    assert.ok(text.includes('| old | 1.0.0 | 7 years | 5 known vulnerabilities, worst critical | 9.9.9 | 8 months | 9.9.9 clears all 5 |'), text)
+    assert.ok(text.includes('| stuck | 1.0.0 | - | 1 known vulnerability, worst medium | - | - | the service names no version to use instead; version 1.0.0 is deprecated |'), text)
+    assert.ok(text.includes('### No known problem, but note (1)') && text.includes('| young | 1.0.0 | 7 hours | 1.0.0 was released 7 hours ago |'), text)
+    assert.ok(text.includes('3 packages with no known problem.'))
+  })
+
+  it('a passed run without a finding says so in the first line', async () => {
+    const s = await stub(smart)
+    const r = repo({ head: { 'package-lock.json': npmLock({ fine: '1.0.0' }) } })
+    const out = await run({ ...r.env, VORDIX_SECURITY_URL: s.url }, { cwd: r.dir })
+    assert.match(out.summary, /\*\*Passed\.\*\* No problem found in what was checked\./)
+  })
+
   it('a symbolic link as lockfile is not followed', async () => {
     const s = await stub(smart)
     const r = repo({ head: { 'package-lock.json': { link: '/etc/hostname' } } })
