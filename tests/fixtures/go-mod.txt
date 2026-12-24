@@ -1,0 +1,17 @@
+module example.com/demo
+
+go 1.22
+
+require (
+	github.com/google/uuid v1.6.0
+	golang.org/x/text v0.3.7 // indirect
+	corp.example.com/internal/lib v1.0.0
+	example.com/local v0.0.0
+	example.com/forked v1.0.0
+)
+
+require github.com/pkg/errors v0.9.1
+
+replace example.com/local => ./local
+
+replace example.com/forked v1.0.0 => example.com/fork v1.0.1

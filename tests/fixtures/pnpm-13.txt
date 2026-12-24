@@ -1,0 +1,50 @@
+---
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    packageManagerDependencies:
+      pnpm:
+        specifier: 12.30.1
+        version: 12.30.1
+
+packages:
+
+  '@pnpm/exe.linux-x64@12.30.1':
+    resolution: {integrity: sha512-AAAA}
+    cpu: [x64]
+    os: [linux]
+
+snapshots:
+
+  '@pnpm/exe.linux-x64@12.30.1':
+    optional: true
+
+---
+{
+	"lockfileVersion": "13.0",
+
+	"settings": {
+		"autoInstallPeers": true,
+	},
+
+	"projects": {
+		".": {
+			"dependencies": {
+				"js-tokens": {"specifier": "^4.0.0", "version": "4.0.0"},
+			},
+		},
+	},
+
+	"packages": {
+		"js-tokens@4.0.0": {
+			"integrity": "sha512-BBBB",
+			"engines": {"node": ">=6.9.0"},
+		},
+		"local-dep@file:packages/local-dep": {},
+		"picocolors@1.1.1": {
+			"integrity": "sha512-CCCC",
+		},
+	},
+}

@@ -1,0 +1,11 @@
+# pinned for the demo
+--index-url https://pypi.org/simple
+requests==2.32.3 \
+    --hash=sha256:aaaa
+certifi==2024.8.30 ; python_version >= "3.8"
+Django[argon2]===4.2.0
+flask>=3.0
+numpy==1.*
+-r other.txt
+-e ./local
+git+https://github.com/example/x.git#egg=x

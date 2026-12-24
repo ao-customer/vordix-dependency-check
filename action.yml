@@ -1,0 +1,26 @@
+name: Vordix dependency check
+description: Checks the packages that a pull request adds or changes in its lockfiles with security.vordix.ai. Reports malware, entries that point to another package, packages that do not exist and known vulnerabilities in the job summary.
+author: Vordix
+branding:
+  icon: shield
+  color: blue
+inputs:
+  fail-on:
+    description: 'Which findings fail the job, comma separated: malware (also an entry that points to another package), not-existing, vulnerable, or none.'
+    required: false
+    default: malware,not-existing
+  fail-closed:
+    description: 'Set to true to fail the job when anything was not checked: private packages, files or lines that cannot be read, versions without an exact pin, service not reachable. The skip input accepts what you expect.'
+    required: false
+    default: 'false'
+  skip:
+    description: 'Package names that are never sent, comma or line separated. "@corp" skips a whole scope, a text that ends with / - _ . : or * skips every name that starts with it, the exact path of a lockfile skips that file.'
+    required: false
+    default: ''
+  working-directory:
+    description: 'Only lockfiles below this folder of the repository are checked. The folder must exist.'
+    required: false
+    default: '.'
+runs:
+  using: node24
+  main: check.mjs

@@ -1,0 +1,393 @@
+// Tests of the action: real lockfile excerpts, a git repository made in each test, a local stub of the service.
+// hostile.test.mjs has the cases where the pull request tries to hide a package.
+// Run: node --test tests/   (in this folder; the PR gate runs it through 15-security/web `npm test`).
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { run } from '../check.mjs'
+import { parseLockfile } from '../lockfiles.mjs'
+import { parseSettings } from '../registry-settings.mjs'
+import { clean, md } from '../report.mjs'
+import { HERE, fixture, git, label, npmLock, reply, repo, sent, smart, stub } from './helpers.mjs'
+
+const SCRIPT = join(HERE, '..', 'check.mjs')
+const noSleep = { sleep: async () => {} }
+
+describe('action.yml', () => {
+  const yml = readFileSync(join(HERE, '..', 'action.yml'), 'utf8')
+  it('runs this script on Node 24 and has the four inputs the script reads', () => {
+    assert.match(yml, /^ {2}using: node24$/m)
+    assert.match(yml, /^ {2}main: check\.mjs$/m)
+    const inputs = [...yml.matchAll(/^ {2}([a-z-]+):$/gm)].map((m) => m[1]).filter((n) => !['using', 'main'].includes(n))
+    assert.deepEqual(inputs, ['fail-on', 'fail-closed', 'skip', 'working-directory'])
+    assert.match(yml, /fail-on:[\s\S]*?default: malware,not-existing/)
+  })
+})
+
+describe('text safety', () => {
+  it('cleans control characters and workflow commands', () => {
+    assert.equal(clean('::error::pwn\nline2\u202e\u0000'), ': :error: :pwn line2')
+    assert.equal(clean('##[error]x'), '# #[error]x')
+    assert.ok(clean('a'.repeat(500)).length < 210)
+  })
+  it('escapes Markdown and HTML', () => {
+    const out = md('<img src=x onerror=1> [a](http://x) `c` | @team *b* & ![i]')
+    assert.ok(!/[<>]/.test(out) && out.includes('\\|'), out)
+    assert.ok(!/(^|[^\\])[[\]()`*|@]/.test(out.replace(/&[a-z]+;/g, '')), out)
+  })
+})
+
+const names = (r) => r.entries.filter((e) => !e.skip).map((e) => `${e.name}@${e.version}`)
+const skipped = (r) => Object.fromEntries(r.entries.filter((e) => e.skip).map((e) => [e.name, e.skip]))
+
+describe('parsers on real lockfile excerpts: npm, pnpm, yarn', () => {
+  it('npm lock v3: registry, other registry, link, git', () => {
+    const r = parseLockfile('package-lock.json', fixture('npm-head.txt'))
+    assert.deepEqual(names(r).sort(), ['@scoped/dep@1.0.0', 'is-number@6.0.0', 'is-odd@3.0.1', 'left-pad@1.3.0'])
+    assert.match(skipped(r)['@corp/tool'], /another registry \(npm\.corp\.example\)/)
+    assert.equal(skipped(r).app, 'workspace or local package')
+    assert.equal(skipped(r)['from-git'], 'git, path or URL source')
+  })
+  it('npm lock v1: nested, alias, git, bundled', () => {
+    const v1 = { lockfileVersion: 1, dependencies: {
+      a: { version: '1.0.0', resolved: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz', dependencies: { b: { version: '2.0.0', bundled: true } } },
+      c: { version: 'npm:@real/c@3.0.0', resolved: 'https://registry.npmjs.org/@real/c/-/c-3.0.0.tgz' },
+      d: { version: 'git+ssh://git@github.com/example/d.git#abc', from: 'd@example/d' } } }
+    const r = parseLockfile('package-lock.json', JSON.stringify(v1))
+    assert.deepEqual(names(r).sort(), ['@real/c@3.0.0', 'a@1.0.0', 'b@2.0.0'])
+    assert.equal(skipped(r).d, 'git, path or URL source')
+  })
+  it('npm lock v2: the copy for npm 6 gives no second entry', () => {
+    const entry = { version: '1.0.0', resolved: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz', integrity: 'sha512-A' }
+    const lock = { lockfileVersion: 2, packages: { '': {}, 'node_modules/a': entry }, dependencies: { a: entry } }
+    assert.deepEqual(names(parseLockfile('package-lock.json', JSON.stringify(lock))), ['a@1.0.0'])
+  })
+  it('a file without a package list is refused with a reason', () => {
+    assert.throws(() => parseLockfile('package-lock.json', '{"lockfileVersion":3}'), /no package list/)
+    assert.throws(() => parseLockfile('uv.lock', 'version = 1\n'), /no package list/)
+  })
+  it('pnpm v9', () => {
+    const r = parseLockfile('pnpm-lock.yaml', fixture('pnpm-lock.txt'))
+    assert.deepEqual(names(r), ['is-number@6.0.0', 'is-odd@3.0.1', 'react-dom@18.3.1'])
+    assert.match(skipped(r)['@corp/internal'], /another registry/)
+    assert.match(skipped(r).foo, /another registry \(codeload\.github\.com\)/)
+  })
+  it('pnpm v5 and v6 keys', () => {
+    const v5 = parseLockfile('pnpm-lock.yaml', "lockfileVersion: 5.4\n\npackages:\n\n  /@babel/core/7.0.0_@babel+x@1.0.0:\n    resolution: {integrity: x}\n  /left-pad/1.3.0:\n    resolution: {integrity: y}\n")
+    assert.deepEqual(names(v5), ['@babel/core@7.0.0', 'left-pad@1.3.0'])
+    const v6 = parseLockfile('pnpm-lock.yaml', "lockfileVersion: '6.0'\n\npackages:\n\n  /react-dom@18.3.1(react@18.3.1):\n    resolution: {integrity: y}\n")
+    assert.deepEqual(names(v6), ['react-dom@18.3.1'])
+    const digit = parseLockfile('pnpm-lock.yaml', "lockfileVersion: '6.0'\n\npackages:\n\n  /@a/7zip@1.0.0:\n    resolution: {integrity: y}\n")
+    assert.deepEqual(names(digit), ['@a/7zip@1.0.0'])
+  })
+  it('pnpm 13: two documents, the second one is JSON with commas after the last item', () => {
+    const r = parseLockfile('pnpm-lock.yaml', fixture('pnpm-13.txt'))
+    assert.deepEqual(names(r), ['@pnpm/exe.linux-x64@12.30.1', 'js-tokens@4.0.0', 'picocolors@1.1.1'])
+    assert.equal(skipped(r)['local-dep'], 'git, path or URL source')
+    assert.deepEqual(r.unread, [])
+  })
+  it('pnpm: a package that depends on "type", "repo" or "directory" is a normal package', () => {
+    const r = parseLockfile('pnpm-lock.yaml', "lockfileVersion: 5.4\n\npackages:\n\n  /a/1.0.0:\n    resolution: {integrity: x}\n    dependencies:\n      type: 1.2.0\n      repo: 1.0.0\n      directory: 1.0.0\n")
+    assert.deepEqual(names(r), ['a@1.0.0'])
+  })
+})
+
+describe('parsers on real lockfile excerpts: Python and Go', () => {
+  it('uv.lock: own project, other index, git', () => {
+    const r = parseLockfile('uv.lock', fixture('uv-lock.txt'))
+    assert.deepEqual(names(r), ['certifi@2024.8.30', 'requests@2.32.3'])
+    assert.match(skipped(r)['internal-lib'], /another index \(pypi\.corp\.example\)/)
+    assert.equal(skipped(r).demo, 'workspace or local package')
+    assert.equal(skipped(r)['from-git'], 'git, path or URL source')
+  })
+  it('poetry.lock: private source', () => {
+    const r = parseLockfile('poetry.lock', fixture('poetry-lock.txt'))
+    assert.deepEqual(names(r), ['certifi@2024.8.30', 'requests@2.32.3'])
+    assert.equal(skipped(r)['corp-lib'], 'another index (pypi.corp.example)')
+  })
+  it('pylock.toml', () => {
+    const r = parseLockfile('pylock.toml', 'lock-version = "1.0"\n[[packages]]\nname = "attrs"\nversion = "25.1.0"\nwheels = [{ url = "https://files.pythonhosted.org/packages/aa/attrs-25.1.0-py3-none-any.whl", hashes = {sha256 = "aa"}}]\n[[packages]]\nname = "corp"\nversion = "1.0"\nindex = "https://pypi.corp.example/simple"\n')
+    assert.deepEqual(names(r), ['attrs@25.1.0'])
+    assert.match(skipped(r).corp, /another index/)
+  })
+  it('yarn v1 aliases: the real name', () => {
+    const r = parseLockfile('yarn.lock', '"cliui8@npm:cliui@^8.0.0", cliui@^8.0.0:\n  version "8.0.1"\n  resolved "https://registry.yarnpkg.com/cliui/-/cliui-8.0.1.tgz#aa"\n')
+    assert.deepEqual(names(r), ['cliui@8.0.1'])
+  })
+  it('yarn v1 and Berry', () => {
+    const v1 = parseLockfile('yarn.lock', fixture('yarn-v1.txt'))
+    assert.deepEqual(names(v1), ['@babel/code-frame@7.24.7', 'is-odd@3.0.1'])
+    assert.match(skipped(v1)['private-lib'], /another registry/)
+    const berry = parseLockfile('yarn.lock', fixture('yarn-berry.txt'))
+    assert.deepEqual(names(berry), ['is-odd@3.0.1'])
+    assert.equal(Object.keys(skipped(berry)).length, 2) // workspace, patch
+  })
+  it('go.mod: replace to a path and to another module', () => {
+    const r = parseLockfile('go.mod', fixture('go-mod.txt'))
+    assert.deepEqual(names(r), ['github.com/google/uuid@v1.6.0', 'golang.org/x/text@v0.3.7', 'corp.example.com/internal/lib@v1.0.0', 'example.com/fork@v1.0.1', 'github.com/pkg/errors@v0.9.1'])
+    assert.equal(skipped(r)['example.com/local'], 'local path (replace)')
+  })
+  it('requirements.txt: exact pins only, and a named entry for each other line', () => {
+    const r = parseLockfile('requirements.txt', fixture('requirements.txt.txt'))
+    assert.deepEqual(names(r), ['requests@2.32.3', 'certifi@2024.8.30', 'Django@4.2.0'])
+    assert.deepEqual(Object.keys(skipped(r)), ['flask', 'numpy', '-r other.txt', '-e ./local', 'git']) // the index line names PyPI
+    const other = parseLockfile('requirements-dev.txt', '--extra-index-url https://user:secret@pypi.corp.example/simple\nrequests==2.32.3\n')
+    assert.match(other.entries[1].skip, /another index \(pypi\.corp\.example\)/)
+    assert.ok(other.entries.every((e) => !`${e.name} ${e.version} ${e.skip}`.includes('secret')))
+  })
+})
+
+describe('registry settings of npm, pnpm and yarn', () => {
+  it('.npmrc: scopes and the default registry; tokens are never read', () => {
+    const r = parseSettings('.npmrc', '@corp:registry=https://npm.corp.example/\n@pub:registry=https://registry.npmjs.org/\n//npm.corp.example/:_authToken=abc\n')
+    assert.deepEqual([...r.scopes], ['@corp'])
+    assert.equal(parseSettings('.npmrc', 'registry=https://npm.corp.example/').all, true)
+  })
+  it('.yarnrc.yml, .yarnrc and pnpm-workspace.yaml name private scopes too', () => {
+    const scopes = (name, text) => { const r = parseSettings(name, text); return [r.all, ...r.scopes] }
+    assert.deepEqual(scopes('.yarnrc.yml', 'nodeLinker: node-modules\nnpmScopes:\n  corp:\n    npmRegistryServer: "https://npm.corp.example"\n  open:\n    npmRegistryServer: "https://registry.yarnpkg.com"\n'), [false, '@corp'])
+    assert.deepEqual(scopes('.yarnrc.yml', 'npmRegistryServer: "https://npm.corp.example"\n'), [true])
+    assert.deepEqual(scopes('.yarnrc', '"@corp:registry" "https://npm.corp.example"\n'), [false, '@corp'])
+    assert.deepEqual(scopes('pnpm-workspace.yaml', 'packages:\n  - app\nregistries:\n  default: https://registry.npmjs.org/\n  "@corp": https://npm.corp.example/\n'), [false, '@corp'])
+    assert.deepEqual(scopes('pnpm-workspace.yaml', 'registries:\n  https://npm.corp.example/:\n    serverType: artifactory\n    scopes: ["@corp", "@team"]\n  https://registry.npmjs.org/:\n    scopes: ["@open"]\n'), [false, '@corp', '@team'])
+    assert.deepEqual(scopes('.yarnrc.yml', 'npmScopes: {corp: {npmRegistryServer: "https://npm.corp.example"}}\n'), [true])
+  })
+})
+
+describe('the check of a pull request', () => {
+  it('sends only the new public packages and reports the rest as not checked', async () => {
+    const s = await stub(smart)
+    const r = repo({ root: { 'package-lock.json': fixture('npm-base.txt') }, head: { 'package-lock.json': fixture('npm-head.txt'), '.npmrc': '@scoped:registry=https://npm.corp.example/\n' } })
+    const out = await run({ ...r.env, VORDIX_SECURITY_URL: s.url }, { cwd: r.dir })
+    assert.equal(out.code, 0)
+    assert.deepEqual(sent(s), ['npm:left-pad@1.3.0']) // is-odd, is-number: not new; @scoped: .npmrc; @corp: other registry
+    assert.match(out.summary, /Passed/)
+    assert.match(out.summary, /another registry \\\(npm\\.corp\\.example\\\)/)
+    assert.match(out.summary, /registry set in \\.npmrc/)
+    assert.match(out.summary, /not proof of safety/)
+    assert.ok(!/\bsafe\b/i.test(out.summary.replace(/not proof of safety/g, '')))
+  })
+
+  it('fails on malware and on a package that does not exist; lists vulnerable ones and passes', async () => {
+    const s = await stub(smart)
+    const r = repo({ head: { 'package-lock.json': npmLock({ 'evil-malware': '1.0.0', ghost: '1.0.0', 'vuln-lib': '2.0.0' }) } })
+    const env = { ...r.env, VORDIX_SECURITY_URL: s.url }
+    const out = await run(env, { cwd: r.dir })
+    assert.equal(out.code, 1)
+    assert.match(out.summary, /Failed\.\*\* 1 package with malware; 1 package that does not exist\./)
+    assert.match(out.summary, /### Vulnerable \(1\)/)
+    assert.match(out.summary, /9\\\.9\\\.9/)
+    assert.equal((await run({ ...env, 'INPUT_FAIL-ON': 'malware' }, { cwd: r.dir })).code, 1)
+    assert.equal((await run({ ...env, 'INPUT_FAIL-ON': 'not-existing,vulnerable' }, { cwd: r.dir })).code, 1)
+    assert.equal((await run({ ...env, 'INPUT_FAIL-ON': 'none' }, { cwd: r.dir })).code, 0)
+  })
+
+  it('fails on vulnerable only when asked', async () => {
+    const s = await stub(smart)
+    const r = repo({ head: { 'go.mod': 'module x\n\ngo 1.22\n\nrequire example.com/vuln-lib v1.0.0\n' } })
+    const env = { ...r.env, VORDIX_SECURITY_URL: s.url }
+    assert.equal((await run(env, { cwd: r.dir })).code, 0)
+    assert.equal((await run({ ...env, 'INPUT_FAIL-ON': 'vulnerable' }, { cwd: r.dir })).code, 1)
+  })
+
+  it('works for a new lockfile, a renamed lockfile, and ignores what the base branch added since', async () => {
+    const s = await stub(smart)
+    const r = repo({
+      root: { 'old/package-lock.json': npmLock({ a: '1.0.0', c: '1.0.0', d: '1.0.0', e: '1.0.0', f: '1.0.0', g: '1.0.0' }) },
+      main: { 'package-lock.json': npmLock({ 'added-on-main': '1.0.0' }) },
+      head: { 'old/package-lock.json': null, 'new/package-lock.json': npmLock({ a: '1.0.0', b: '2.0.0', c: '1.0.0', d: '1.0.0', e: '1.0.0', f: '1.0.0', g: '1.0.0' }), 'uv.lock': fixture('uv-lock.txt') },
+    })
+    await run({ ...r.env, VORDIX_SECURITY_URL: s.url }, { cwd: r.dir })
+    assert.deepEqual(sent(s), ['npm:b@2.0.0', 'pypi:certifi@2024.8.30', 'pypi:requests@2.32.3'])
+  })
+
+  it('batches 15 at a time and sends no duplicate', async () => {
+    const s = await stub(smart)
+    const many = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`pkg-${i}`, '1.0.0']))
+    const r = repo({ head: { 'package-lock.json': npmLock(many), 'a/package-lock.json': npmLock({ 'pkg-0': '1.0.0' }) } })
+    await run({ ...r.env, VORDIX_SECURITY_URL: s.url }, { cwd: r.dir })
+    assert.deepEqual(s.seen.map((b) => b.length), [15, 15, 10])
+    assert.equal(new Set(sent(s)).size, 40)
+  })
+
+})
+
+describe('settings and other files', () => {
+  it('skip input, GOPRIVATE and working-directory', async () => {
+    const s = await stub(smart)
+    const r = repo({ head: {
+      'go.mod': 'module x\n\ngo 1.22\n\nrequire (\n\tcorp.example.com/a v1.0.0\n\tgithub.com/pkg/errors v0.9.1\n\tgithub.com/skipme/x v1.0.0\n)\n',
+      'sub/package-lock.json': npmLock({ 'in-sub': '1.0.0' }),
+    } })
+    const env = { ...r.env, VORDIX_SECURITY_URL: s.url, GOPRIVATE: '*.example.com', INPUT_SKIP: 'github.com/skipme' }
+    const out = await run(env, { cwd: r.dir })
+    assert.deepEqual(sent(s), ['go:github.com/pkg/errors@v0.9.1', 'npm:in-sub@1.0.0'])
+    assert.match(out.summary, /listed in GOPRIVATE/)
+    assert.match(out.summary, /listed in the skip input/)
+    s.seen.length = 0
+    await run({ ...env, 'INPUT_WORKING-DIRECTORY': 'sub' }, { cwd: r.dir })
+    assert.deepEqual(sent(s), ['npm:in-sub@1.0.0'])
+    await assert.rejects(run({ ...env, 'INPUT_WORKING-DIRECTORY': '../x' }, { cwd: r.dir }), /plain relative path/)
+  })
+
+  it('names other changed lockfiles as not checked, and a broken file', async () => {
+    const s = await stub(smart)
+    const r = repo({ head: { 'Cargo.lock': 'x', 'package-lock.json': '{ nope', 'yarn.lock': fixture('yarn-v1.txt') } })
+    const env = { ...r.env, VORDIX_SECURITY_URL: s.url }
+    const out = await run(env, { cwd: r.dir })
+    assert.equal(out.code, 0)
+    assert.match(out.summary, /Cargo\\\.lock/)
+    assert.match(out.summary, /format not supported/)
+    assert.match(out.summary, /not valid JSON/)
+    assert.equal((await run({ ...env, 'INPUT_FAIL-CLOSED': 'true' }, { cwd: r.dir })).code, 1)
+  })
+})
+
+describe('the service does not help', () => {
+  const lock = () => repo({ head: { 'package-lock.json': npmLock({ a: '1.0.0', b: '1.0.0' }) } })
+
+  it('is down: not checked, the job passes; fail-closed fails it', async () => {
+    const s = await stub(smart)
+    await new Promise((r) => s.server.close(r))
+    const r = lock()
+    const env = { ...r.env, VORDIX_SECURITY_URL: s.url }
+    const out = await run(env, { cwd: r.dir, ...noSleep })
+    assert.equal(out.code, 0)
+    assert.match(out.summary, /### Not checked \(2\)/)
+    assert.match(out.summary, /service not reachable/)
+    assert.equal((await run({ ...env, 'INPUT_FAIL-CLOSED': 'true' }, { cwd: r.dir, ...noSleep })).code, 1)
+  })
+
+  it('answers 429: waits for Retry-After, then gets the answer', async () => {
+    const s = await stub((p, res, n) => { if (n < 3) { res.statusCode = 429; res.setHeader('retry-after', '7'); res.end('{}') } else smart(p, res) })
+    const r = lock()
+    const waits = []
+    const out = await run({ ...r.env, VORDIX_SECURITY_URL: s.url }, { cwd: r.dir, sleep: async (ms) => { waits.push(ms) } })
+    assert.deepEqual(waits, [7000, 7000])
+    assert.match(out.summary, /2 packages with no known problem/)
+  })
+
+  it('answers 429 until the time limit: not checked, the job passes', async () => {
+    const s = await stub((p, res) => { res.statusCode = 429; res.setHeader('retry-after', '60'); res.end('{}') })
+    const r = lock()
+    let clock = 0
+    const out = await run({ ...r.env, VORDIX_SECURITY_URL: s.url }, { cwd: r.dir, now: () => clock, sleep: async (ms) => { clock += ms } })
+    assert.equal(out.code, 0)
+    assert.match(out.summary, /rate limited \\\(HTTP 429\\\)/)
+    assert.match(out.summary, /Not checked \(2\)/)
+  })
+
+  it('times out, answers HTTP 500 or sends nonsense', async () => {
+    const r = lock()
+    const env = { ...r.env, VORDIX_SECURITY_URL: 'http://127.0.0.1:9' }
+    const timeout = Object.assign(new Error('x'), { name: 'TimeoutError' })
+    assert.match((await run(env, { cwd: r.dir, ...noSleep, fetchImpl: async () => { throw timeout } })).summary, /no answer in 30 seconds/)
+    assert.match((await run(env, { cwd: r.dir, ...noSleep, fetchImpl: async () => new Response('x', { status: 500 }) })).summary, /service answered HTTP 500/)
+    assert.match((await run(env, { cwd: r.dir, ...noSleep, fetchImpl: async () => new Response('{"result":{"content":[{"text":"[]"}]}}') })).summary, /unreadable answer/)
+    const isError = '{"result":{"isError":true,"content":[{"type":"text","text":"::error::bad"}]}}'
+    const refused = await run(env, { cwd: r.dir, ...noSleep, fetchImpl: async () => new Response(isError) })
+    assert.ok(!/^::/m.test(refused.summary))
+    assert.match(refused.summary, /refused the request/)
+  })
+
+  it('a verdict missing in the answer is not checked', async () => {
+    const s = await stub((p, res) => reply(res, [{ package: label(p[0]), verdict: 'no_known_problem', reason: 'x' }]))
+    const r = lock()
+    const out = await run({ ...r.env, VORDIX_SECURITY_URL: s.url }, { cwd: r.dir })
+    assert.match(out.summary, /no verdict in the answer/)
+  })
+})
+
+describe('nothing to check', () => {
+  it('says so and passes', async () => {
+    const r = repo({ head: { 'docs.md': 'x' } })
+    const out = await run({ ...r.env }, { cwd: r.dir })
+    assert.equal(out.code, 0)
+    assert.match(out.summary, /No supported lockfile changed/)
+  })
+})
+
+describe('hostile input', () => {
+  it('names with Markdown, HTML, workflow commands and control characters are not sent and not rendered', async () => {
+    const s = await stub(smart)
+    const evil = ['<img src=x onerror=alert(1)>', '::error::owned', 'a|b\nc', '[x](http://evil.example)', '@everyone', 'x'.repeat(400)]
+    const r = repo({ head: { 'package-lock.json': npmLock(Object.fromEntries(evil.map((n) => [n, '1.0.0']))) } })
+    const out = await run({ ...r.env, VORDIX_SECURITY_URL: s.url }, { cwd: r.dir })
+    assert.deepEqual(sent(s), []) // none of these is a valid package name
+    assert.ok(!/<[a-z]/i.test(out.summary))
+    assert.ok(!/^::/m.test(out.summary) && !out.summary.includes('::error'))
+    assert.ok(!out.summary.includes('](http'))
+  })
+
+  it('text from the service is escaped too', async () => {
+    const s = await stub((p, res) => reply(res, p.map((x) => ({ package: label(x), verdict: 'use_instead', reason: '<script>alert(1)</script> ::warning::x [a](http://e.example)', use: '`1.0`|2' }))))
+    const r = repo({ head: { 'package-lock.json': npmLock({ one: '1.0.0' }) } })
+    const out = await run({ ...r.env, VORDIX_SECURITY_URL: s.url }, { cwd: r.dir })
+    assert.ok(!out.summary.includes('<script>') && !out.summary.includes('::warning') && !out.summary.includes('](http'))
+  })
+
+  it('a symbolic link as lockfile is not followed', async () => {
+    const s = await stub(smart)
+    const r = repo({ head: { 'package-lock.json': { link: '/etc/hostname' } } })
+    const out = await run({ ...r.env, VORDIX_SECURITY_URL: s.url }, { cwd: r.dir })
+    assert.match(out.summary, /symbolic link/)
+    assert.deepEqual(sent(s), [])
+  })
+
+  it('refuses pull_request_target and other events', async () => {
+    const r = repo({ head: {}, event: 'pull_request_target' })
+    await assert.rejects(run(r.env, { cwd: r.dir }), /never runs on pull_request_target/)
+  })
+
+  it('says what to do when the base commit is missing', async () => {
+    const r = repo({ head: { 'package-lock.json': npmLock({ a: '1.0.0' }) } })
+    writeFileSync(r.env.GITHUB_EVENT_PATH, JSON.stringify({ pull_request: { base: { sha: 'a'.repeat(40) }, head: { sha: git(r.dir, 'rev-parse', 'HEAD') } } }))
+    await assert.rejects(run(r.env, { cwd: r.dir }), /fetch-depth: 0/)
+  })
+})
+
+describe('as a process', () => {
+  it('writes the summary file, prints no workflow command but its own, and exits 1 on malware', async () => {
+    const s = await stub(smart)
+    const r = repo({ head: { 'package-lock.json': npmLock({ 'evil-malware': '1.0.0', '::stop-commands::': '1.0.0' }) } })
+    const summary = join(r.dir, 'summary.md')
+    const env = { ...process.env, ...r.env, VORDIX_SECURITY_URL: s.url, GITHUB_STEP_SUMMARY: summary }
+    const child = spawn(process.execPath, [SCRIPT], { cwd: r.dir, env })
+    let stdout = ''
+    child.stdout.on('data', (c) => { stdout += c })
+    const code = await new Promise((resolve) => child.on('close', resolve))
+    assert.equal(code, 1)
+    assert.match(readFileSync(summary, 'utf8'), /### Malware \(1\)/)
+    const commands = stdout.split('\n').filter((l) => l.startsWith('::'))
+    assert.deepEqual(commands, ['::error title=Vordix dependency check::The check failed. The job summary names the packages.'])
+  })
+
+  it('passes with one warning when something was not checked', async () => {
+    const r = repo({ head: { 'Cargo.lock': 'x' } })
+    const child = spawn(process.execPath, [SCRIPT], { cwd: r.dir, env: { ...process.env, ...r.env, GITHUB_STEP_SUMMARY: '' } })
+    let stdout = ''
+    child.stdout.on('data', (c) => { stdout += c })
+    assert.equal(await new Promise((resolve) => child.on('close', resolve)), 0)
+    assert.deepEqual(stdout.split('\n').filter((l) => l.startsWith('::')), ['::warning title=Vordix dependency check::Passed, but 1 not checked. The job summary names them.'])
+  })
+
+  it('exits 1 with one error line for a setup error', async () => {
+    const r = repo({ head: {} })
+    const child = spawn(process.execPath, [SCRIPT], { cwd: r.dir, env: { ...process.env, ...r.env, 'INPUT_FAIL-ON': 'bogus' } })
+    let stdout = ''
+    child.stdout.on('data', (c) => { stdout += c })
+    assert.equal(await new Promise((resolve) => child.on('close', resolve)), 1)
+    assert.match(stdout, /^::error title=Vordix dependency check::fail-on: unknown value bogus/)
+  })
+})
+
+describe('.npmrc at the top of the repository', () => {
+  it('applies to a lockfile in a folder', async () => {
+    const s = await stub(smart)
+    const r = repo({ head: { '.npmrc': '@corp:registry=https://npm.corp.example/\n', 'app/package-lock.json': npmLock({ '@corp/x': '1.0.0', plain: '1.0.0' }) } })
+    await run({ ...r.env, VORDIX_SECURITY_URL: s.url }, { cwd: r.dir })
+    assert.deepEqual(sent(s), ['npm:plain@1.0.0'])
+  })
+})
