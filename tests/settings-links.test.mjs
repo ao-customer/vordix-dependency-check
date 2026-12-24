@@ -130,7 +130,7 @@ describe('time grows with the length, not with its square', () => {
     time('texts', () => lines.forEach(withoutSecrets))
     assert.deepEqual(slow, [])
   })
-  it('the line of the review: a name, 99,000 spaces, a letter, 40 times', () => {
+  it('a name, 99,000 spaces, a letter, 40 times', () => {
     const start = performance.now()
     parseLockfile('requirements.txt', `foo${' '.repeat(99_000)}x\n`.repeat(40))
     assert.ok(performance.now() - start < 5000)

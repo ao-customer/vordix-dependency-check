@@ -9,7 +9,7 @@ summary. It is free and needs no token, no secret and no write permission.
 | Malware | The job fails |
 | The lockfile entry points to another package | The job fails |
 | The package or version does not exist (typo, invented name) | The job fails |
-| Known vulnerability | Listed in the summary. Fails only with `fail-on: vulnerable` |
+| Known vulnerability | Listed in the summary. Fails only with `fail-on: malware,not-existing,vulnerable` |
 | Not checked, for any reason | Listed in the summary. Fails only with `fail-closed: true` |
 
 "The lockfile entry points to another package" means: the entry says `lodash` 4.17.21, but its download address on the
@@ -53,7 +53,7 @@ GitHub takes the workflow file from the pull request too. Have changes to `.gith
 
 | Input | Default | Meaning |
 |---|---|---|
-| `fail-on` | `malware,not-existing` | Comma separated: `malware`, `not-existing`, `vulnerable`. `none` fails on no finding |
+| `fail-on` | `malware,not-existing` | Comma separated: `malware`, `not-existing`, `vulnerable`. `none` fails on no finding. Your value replaces the default: `fail-on: vulnerable` alone no longer fails for malware |
 | `fail-closed` | `false` | `true`: the job also fails when anything in the table "Not checked" is not accepted by `skip` |
 | `skip` | empty | Package names that are never sent, comma or line separated. `@corp` skips a scope. A text ending in `/`, `-`, `_`, `.`, `:` or `*` skips every name that starts with it. Any other text skips that name and the names below it. The exact path of a lockfile skips that file |
 | `working-directory` | `.` | Only lockfiles below this folder are looked at. A folder that does not exist is an error |
@@ -139,8 +139,9 @@ it also shows one warning. Below are the findings, the table "Not checked" with 
 to 200 per reason, then the number of the others), and the changed lockfiles with the number of entries.
 
 For each vulnerable package the summary states the facts: the version and its age, the known vulnerabilities, the version
-to use instead and its age, and a note with the reason. The table "No known problem, but note" names packages that are
-very new (released less than 3 days ago), deprecated, or have other versions reported as malware. It never fails the job.
+to use instead and its age, and a note with the reason. The table "No known problem, but note" names packages
+with a hint of the service, for example: released less than 3 days ago, deprecated, or other versions reported as
+malware. This table never fails the job.
 
 When the summary gets too large for GitHub, it says how many rows are missing. All text that comes from a file or from the
 service is escaped. Of an address with `://` only the scheme and the host are shown (and the name in `#egg=`), because

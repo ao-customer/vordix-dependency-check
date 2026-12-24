@@ -174,6 +174,8 @@ function isAbout(verdict, e) {
 const KINDS = { do_not_install: 'malware', does_not_exist: 'missing', use_instead: 'vulnerable', vulnerable: 'vulnerable' }
 const WORST_FIRST = ['malware', 'missing', 'vulnerable']
 
+const withNote = (e, note) => `${e.name}@${e.version}${note ? ` (${note})` : ''}`
+
 /** Puts the verdicts into the report. When several packages share a label, the worst verdict counts for all of them. */
 function applyVerdicts(report, sent, verdicts) {
   const used = new Set()
@@ -184,13 +186,13 @@ function applyVerdicts(report, sent, verdicts) {
     const sharing = sent.filter((x) => mine.some((v) => isAbout(v, x))).length
     const open = mine.find((v) => v.verdict !== 'no_known_problem')
     if (kind) {
-      report[kind].push({ ...e, ...factsOf(mine.find((x) => KINDS[x.verdict] === kind)) })
+      report[kind].push({ ...e, ...factsOf(mine.find((x) => KINDS[x.verdict] === kind), mine) })
     } else if (mine.length < sharing || !mine.length) gap(report, 'service', 'no verdict in the answer', `${e.name}@${e.version}`)
-    else if (open) gap(report, 'service', `${open.verdict === 'not_known' ? 'not known to the service' : 'not checked'}: ${clean(open.reason, 120)}`, `${e.name}@${e.version}`)
+    else if (open) gap(report, 'service', `${open.verdict === 'not_known' ? 'not known to the service' : 'not checked'}: ${clean(factsOf(open).reason, 120)}`, withNote(e, factsOf(open, mine).note))
     else {
       report.clean++
-      const facts = mine.map(factsOf).find((f) => f.note)
-      if (facts) report.noted.push({ ...e, ...facts })
+      const facts = factsOf(mine[0], mine)
+      if (facts.note) report.noted.push({ ...e, ...facts })
     }
   }
   for (const v of verdicts) if (v?.verdict === 'do_not_install' && !used.has(v)) report.malware.push({ name: String(v.package), version: '?', reason: `${v.reason} (this name matches no package that was sent)` })

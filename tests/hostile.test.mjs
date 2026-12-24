@@ -335,7 +335,7 @@ describe('pnpm fields and yarn names', () => {
   })
 })
 
-describe('round 2: a row for each line and field that can change what is installed', () => {
+describe('a row for each line and field that can change what is installed', () => {
   const snapshot = (fields, resolution = '\n    resolution: {integrity: sha512-AA}') => pnpm9(`  is-number@6.0.0:${resolution || ' {}'}\n\nsnapshots:\n\n  ok-one@1.0.0: {}\n\n  is-number@6.0.0:\n${fields}`)
   const yarn1 = (header, more = '') => `ok-one@^1.0.0:\n  version "1.0.0"\n  resolved "${npmUrl('ok-one', '1.0.0')}#aa"\n\n${header}:\n  version "6.0.0"\n${more}`
   const cases = { // name: [file, text, what the row names]

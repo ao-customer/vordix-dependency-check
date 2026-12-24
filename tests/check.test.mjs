@@ -353,7 +353,40 @@ describe('hostile input', () => {
     const s = await stub(smart)
     const r = repo({ head: { 'package-lock.json': npmLock({ fine: '1.0.0' }) } })
     const out = await run({ ...r.env, VORDIX_SECURITY_URL: s.url }, { cwd: r.dir })
-    assert.match(out.summary, /\*\*Passed\.\*\* No problem found in what was checked\./)
+    assert.match(out.summary, /\*\*Passed\.\*\* No known problem in what was checked\./)
+  })
+
+  it('the first line never calls it a good result when nothing was checked', async () => {
+    const good = await stub(smart)
+    const first = async (o, url = good.url) => { const r = repo(o); return (await run({ ...r.env, VORDIX_SECURITY_URL: url }, { cwd: r.dir, sleep: async () => {} })).summary.split('\n')[2] }
+    const lock = { 'package-lock.json': npmLock({ one: '1.0.0', 'a-malware': '1.0.0' }) }
+    assert.equal(await first({ head: { 'a.txt': 'x' } }), '**Passed.** No supported lockfile changed, nothing was checked.')
+    assert.equal(await first({ root: lock, head: { 'package-lock.json': lock['package-lock.json'] + '\n' } }), '**Passed.** No new package to check.')
+    assert.equal(await first({ head: lock }, 'http://127.0.0.1:1'), '**Passed, 2 not checked.** Nothing was checked.')
+    assert.equal(await first({ head: { 'Cargo.lock': 'x' } }), '**Passed, 1 not checked.** Nothing was checked.')
+  })
+
+  it('a failed run also names the findings that fail-on does not count', async () => {
+    const s = await stub(smart)
+    const r = repo({ head: { 'package-lock.json': npmLock({ 'evil-malware': '1.0.0', 'vuln-lib': '1.0.0' }) } })
+    const out = await run({ ...r.env, VORDIX_SECURITY_URL: s.url, 'INPUT_FAIL-ON': 'vulnerable' }, { cwd: r.dir })
+    assert.match(out.summary, /Failed\.\*\* 1 vulnerable package\. Also listed, but `fail-on` does not count it: 1 malware\./)
+  })
+
+  it('odd values of the service never stop the run, and the warning of an unchecked package is kept', async () => {
+    let deep = []
+    for (let i = 0; i < 500; i++) deep = [deep]
+    const answers = {
+      'a-malware': { verdict: 'do_not_install', reason: { toString: 1 }, warnings: [{ toString: 1 }, deep, null, 'kept'] },
+      odd: { verdict: 'no_known_problem', use_note: { toString: 1 }, age_note: deep, version_facts: [null, { role: 'pinned', age: {} }] },
+      open: { verdict: 'not_checked', reason: 'registry did not answer', warnings: ['other versions of this package are reported as malware'] },
+    }
+    const s = await stub((p, res) => reply(res, p.map((x) => ({ package: label(x), ...answers[x.name] }))))
+    const r = repo({ head: { 'package-lock.json': npmLock(Object.fromEntries(Object.keys(answers).map((n) => [n, '1.0.0']))) } })
+    const out = await run({ ...r.env, VORDIX_SECURITY_URL: s.url }, { cwd: r.dir })
+    const text = out.summary.replace(/\\(.)/g, '$1')
+    assert.match(text, /Failed, 1 not checked\.\*\* 1 package with malware\./)
+    assert.ok(text.includes('open@1.0.0 (other versions of this package are reported as malware)') && !text.includes('No known problem, but note'), text)
   })
 
   it('a symbolic link as lockfile is not followed', async () => {

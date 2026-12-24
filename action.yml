@@ -6,7 +6,7 @@ branding:
   color: blue
 inputs:
   fail-on:
-    description: 'Which findings fail the job, comma separated: malware (also an entry that points to another package), not-existing, vulnerable, or none.'
+    description: 'Which findings fail the job, comma separated: malware (also an entry that points to another package), not-existing, vulnerable, or none. Your value replaces the default, so keep malware in it.'
     required: false
     default: malware,not-existing
   fail-closed:
