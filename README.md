@@ -134,18 +134,22 @@ and keep a package from being checked. Such a package is named in the summary: r
 
 ## Job summary
 
-The first line says "Passed" or "Failed" and how much was not checked. When the job passes with something not checked,
-it also shows one warning. Below are the findings, the table "Not checked" with the file, the reason and the names (up
-to 200 per reason, then the number of the others), and the changed lockfiles with the number of entries.
+The title gives the result in one sentence, for example "Passed: no known problem in 167 packages" or "Failed: 3 problems
+to solve". A run without an answer is never called good: it says "Nothing was checked". Then come only the sections that
+have something to say:
 
-For each vulnerable package the summary states the facts: the version and its age, the known vulnerabilities, the version
-to use instead and its age, and a note with the reason. The table "No known problem, but note" names packages
-with a hint of the service, for example: released less than 3 days ago, deprecated, or other versions reported as
-malware. This table never fails the job.
+| Section | Content |
+|---|---|
+| 🛑 Fix before you merge | Malware, entries that point to another package, packages that do not exist: the problem and what to do, for malware also a clean version when the service knows one |
+| ⚠️ Known vulnerabilities | Your version and its age, the version to change to and its age, and why. The worst comes first |
+| 👀 No known problem, but look at these | Hints that never fail the job, for example: released less than 3 days ago, deprecated, other versions were malware |
+| ❔ Not checked | The file, the reason and the names, up to 200 per reason, then the number of the others |
+| Details of this run | Folded: the changed lockfiles, what was sent, `fail-on` and `fail-closed` |
 
-When the summary gets too large for GitHub, it says how many rows are missing. All text that comes from a file or from the
-service is escaped. Of an address with `://` only the scheme and the host are shown (and the name in `#egg=`), because
-the rest can hold a password.
+The log shows the result line too, and one warning when the job passes with something not checked. When the summary gets
+too large for GitHub, it says how many rows are missing. All text that comes from a file or from the service is escaped,
+and links go only to security.vordix.ai. Of an address with `://` only the scheme and the host are shown (and the name in
+`#egg=`), because the rest can hold a password.
 
 ## Runtime
 
@@ -161,7 +165,8 @@ can read all of it:
 | `lockfiles-python-go.mjs` | The parsers for uv, Poetry, `pylock.toml` and Go |
 | `requirements.mjs` | The parser for requirements files |
 | `registry-settings.mjs` | `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `pnpm-workspace.yaml` |
-| `report.mjs` | The result and the job summary |
+| `report.mjs` | The findings, the result, and the escaping of texts |
+| `summary.mjs` | The job summary |
 
 ## Tests
 

@@ -27,8 +27,8 @@ describe('an address that belongs to another package', () => {
     it(name, async () => {
       const out = await check({ head: { [path]: text } })
       assert.equal(out.code, 1)
-      assert.match(out.text, /points? to another package/)
-      assert.match(out.text, /The lockfile entry points to another package \(1\)/)
+      assert.match(out.text, /The lockfile downloads something else: /)
+      assert.match(out.line, /1 lockfile entry that points to another package/)
       assert.equal((await check({ head: { [path]: text } }, { 'INPUT_FAIL-ON': 'none' })).code, 0)
     })
   }
@@ -74,12 +74,12 @@ describe('packages that look alike', () => {
   it('all are sent', async () => {
     const out = await check({ head: { 'package-lock.json': npmLock(Object.fromEntries(names.map((n) => [n, '1.0.0']))) } })
     assert.deepEqual(out.sent, names.map((n) => `npm:${n}@1.0.0`).sort())
-    assert.match(out.text, /5 packages with no known problem/)
+    assert.match(out.text, /\*\*5\*\* with no known problem/)
   })
   it('the worst verdict counts for all that share a label, and a missing verdict is said', async () => {
     const lower = (packages, res) => reply(res, packages.map((p) => ({ package: `npm/${p.name.toLowerCase()} ${p.version}`, verdict: p.name === 'FooBar' ? 'do_not_install' : 'no_known_problem', reason: 'x' })))
     const bad = await check({ head: { 'package-lock.json': npmLock({ FooBar: '1.0.0', foobar: '1.0.0', other: '1.0.0' }) } }, {}, lower)
-    assert.match(bad.text, /Malware \(2\)/)
+    assert.match(bad.line, /2 packages with malware/)
     const one = await check({ head: { 'package-lock.json': npmLock({ 'a-b': '1.0.0', a_b: '1.0.0' }) } }, {}, (p, res) => reply(res, [{ package: 'npm/a-b 1.0.0', verdict: 'no_known_problem', reason: 'x' }]))
     assert.match(one.text, /no verdict in the answer \| 2 \|/)
   })
@@ -219,7 +219,7 @@ describe('the list "Not checked"', () => {
     const files = Object.fromEntries(Array.from({ length: 40 }, (_, f) => [`d${f}/package-lock.json`, npmLock(Object.fromEntries(Array.from({ length: 200 }, (_, i) => [long(i), '1.0.0'])))]))
     const out = await check({ head: { '.npmrc': '@corp:registry=https://npm.corp.example/\n', ...files } })
     assert.ok(Buffer.byteLength(out.summary) < 1024 * 1024, String(out.summary.length))
-    assert.match(out.text, /more rows: the summary is full/)
+    assert.match(out.text, /\*\*and \d+ more: the summary is full\*\*/)
   })
 })
 
@@ -234,7 +234,8 @@ describe('fail-closed counts all that was not checked', () => {
       assert.equal((await check({ head }, closed)).code, 1)
       const out = await check({ head }, { ...closed, INPUT_SKIP: accept[name] })
       assert.equal(out.code, 0)
-      assert.match(out.text, /Passed, 1 not checked[^]*listed in the skip input/)
+      assert.match(out.line, /1 not checked \(accepted by skip\)$/)
+      assert.match(out.text, /\*\*1\*\* not checked[^]*listed in the skip input/)
     })
   }
 })
@@ -279,13 +280,13 @@ describe('the service answer', () => {
     const name = `${'long-name-'.repeat(11)}malware`
     const out = await check({ head: { 'package-lock.json': npmLock({ [name]: '1.0.0', a: '1.0.0' }) } })
     assert.equal(out.code, 1)
-    assert.match(out.text, /Malware \(1\)/)
+    assert.match(out.line, /1 package with malware/)
     assert.doesNotMatch(out.text, /no verdict/)
   })
   it('a malware verdict that matches no package fails the run', async () => {
     const out = await check({ head: { 'package-lock.json': npmLock({ a: '1.0.0' }) } }, {}, (p, res) => reply(res, [{ package: 'npm/what 1.0.0', verdict: 'do_not_install', reason: 'x' }]))
     assert.equal(out.code, 1)
-    assert.match(out.text, /npm\/what 1\.0\.0 \| \? \| x \(this name matches no package/)
+    assert.match(out.text, /npm\/what 1\.0\.0\*\* \? \| Malware: x \(this name matches no package/)
   })
 })
 
@@ -300,9 +301,9 @@ describe('events and settings', () => {
   })
   it('the result line says how much was not checked', async () => {
     const out = await check({ head: { 'Cargo.lock': 'x', 'go.mod': 'module x\n' } })
-    assert.match(out.text, /\*\*Passed, 1 not checked\.\*\*/)
+    assert.equal(out.line, '⚠️ Nothing was checked: 1 not checked')
     assert.equal(out.notChecked, 1)
-    assert.match((await check({ head: { 'go.mod': 'module x\n' } })).text, /\*\*Passed\.\*\*/)
+    assert.match((await check({ head: { 'go.mod': 'module x\n' } })).line, /Nothing to check: no new or changed package/)
   })
   it('a mistyped folder or switch is an error', async () => {
     await assert.rejects(check({ head }, { 'INPUT_WORKING-DIRECTORY': 'no-such-folder' }), /no-such-folder is not in the repository/)
@@ -390,7 +391,7 @@ describe('a row for each line and field that can change what is installed', () =
   })
   it('a Python file name with the dash in another place is another package', async () => {
     const file = (name) => check({ head: { 'uv.lock': uvPackage('requests', '2.32.3', `sdist = { url = "https://files.pythonhosted.org/packages/aa/${name}" }`) } })
-    assert.match((await file('requests-2-32.3.tar.gz')).text, /points to another package \(1\)/)
+    assert.match((await file('requests-2-32.3.tar.gz')).line, /1 lockfile entry that points to another package/)
     assert.deepEqual((await file('requests-2.32.3.tar.gz')).sent, ['pypi:requests@2.32.3'])
   })
 })

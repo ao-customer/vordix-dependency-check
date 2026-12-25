@@ -82,10 +82,13 @@ export const wheel = (host, file) => `wheels = [\n    { url = "https://${host}/p
 export const pnpm9 = (body) => `lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n\npackages:\n\n  ok-one@1.0.0:\n    resolution: {integrity: sha512-AA}\n\n${body}`
 export const sent = (s) => s.seen.flat().map((p) => `${p.ecosystem}:${p.name}@${p.version}`).sort()
 
+/** The summary without escapes, as a person reads it. */
+export const plainText = (summary) => summary.replace(/\\(.)/g, '$1').replace(/<span>([@$])<\/span>/g, '$1')
+
 /** Runs the action on a new repository with a new stub. Returns the result, what was sent, and the summary without escapes. */
 export async function check(files, env = {}, handler = smart) {
   const s = await stub(handler)
   const r = repo(files)
   const out = await run({ ...r.env, VORDIX_SECURITY_URL: s.url, ...env }, { cwd: r.dir })
-  return { ...out, sent: sent(s), get gaps() { return this.text.split('### Not checked')[1]?.split('### Changed lockfiles')[0] ?? '' }, text: out.summary.replace(/\\(.)/g, '$1').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&') }
+  return { ...out, sent: sent(s), get gaps() { return this.text.split('### ❔ Not checked')[1]?.split('<details>')[0] ?? '' }, text: plainText(out.summary).replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&') }
 }

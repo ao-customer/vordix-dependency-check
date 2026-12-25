@@ -43,8 +43,8 @@ describe('random changes of real lockfiles', () => {
       added.push({ name, path: `d${i}/${path}`, twist, text: entry(name) })
     }
     const out = await check({ root, head })
-    const rows = out.text.split('### Not checked')[1].split('### Changed lockfiles')[0]
-    const lost = added.filter(({ name, path }) => !out.sent.join().includes(name) && !out.text.split('### Changed lockfiles')[0].includes(name)
+    const rows = out.text.split('### ❔ Not checked')[1].split('<details>')[0]
+    const lost = added.filter(({ name, path }) => !out.sent.join().includes(name) && !out.text.split('<details>')[0].includes(name)
       && !isRefused(rows, path))
     assert.deepEqual(lost, [])
     assert.ok(out.sent.length > 70, `${out.sent.length} sent`)

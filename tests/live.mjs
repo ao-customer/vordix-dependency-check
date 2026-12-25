@@ -35,6 +35,6 @@ function check(fixture) {
 const ok = check('live-ok.txt')
 const bad = check('live-bad.txt')
 console.log(ok.text, '\n----\n', bad.text)
-const good = ok.code === 0 && /Passed/.test(ok.text) && bad.code === 1 && /### Malware \(1\)/.test(bad.text)
+const good = ok.code === 0 && /Passed/.test(ok.text) && bad.code === 1 && /is malware \(/.test(bad.text)
 console.log(good ? 'live run: as expected' : 'live run: NOT as expected')
 process.exit(good ? 0 : 1)

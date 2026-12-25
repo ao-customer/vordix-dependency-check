@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { parseLockfile } from '../lockfiles.mjs'
 import { parseSettings } from '../registry-settings.mjs'
 import { withoutSecrets } from '../report.mjs'
-import { HERE, check, npmLock, pnpm9, repo } from './helpers.mjs'
+import { HERE, check, npmLock, pnpm9, repo, plainText } from './helpers.mjs'
 
 const secretLock = pnpm9("  '@corp/secret@1.0.0':\n    resolution: {integrity: sha512-AA}\n")
 const at = 'https://npm.corp.example'
@@ -112,7 +112,7 @@ describe('no password in the log or the summary', () => {
     const r = repo({ head: { 'package-lock.json': texts['package-lock.json'][0] } })
     const out = spawnSync(process.execPath, [join(HERE, '..', 'check.mjs')], { cwd: r.dir, env: { ...process.env, ...r.env, GITHUB_STEP_SUMMARY: '', VORDIX_SECURITY_URL: 'http://127.0.0.1:9' }, encoding: 'utf8' })
     assert.ok(!(out.stdout + out.stderr).includes('hunter2'))
-    assert.match(out.stdout.replace(/\\/g, ''), /a@git\+https:\/\/host\.example/)
+    assert.match(plainText(out.stdout), /a@git\+https:\/\/host\.example/)
     for (const name of ['foo@npm:@corp/bar@1.0.0', '@a/b@1.0.0', 'git@github.com:a/b.git', 'lodash@patch:lodash@npm%3A4.17.21#~/.yarn/x']) assert.equal(withoutSecrets(name), name)
   })
 })

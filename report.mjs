@@ -1,9 +1,8 @@
 /**
- * The report of the action "Vordix dependency check": it collects what was found and what was not checked,
- * decides whether the job fails, and writes the job summary. Every text of a file or of the service is cleaned (control
- * characters, workflow commands) and escaped (Markdown, HTML) here.
+ * The report of the action "Vordix dependency check": it collects what was found and what was not checked, and decides
+ * whether the job fails. Every text of a file or of the service is cleaned (control characters, workflow commands) and
+ * escaped (Markdown, HTML) here. summary.mjs writes the job summary.
  */
-const MAX_SUMMARY = 900_000 // GitHub refuses a job summary over 1 MiB
 const MAX_NAMES = 200 // names per place and reason in the table "Not checked"
 
 /**
@@ -41,13 +40,14 @@ export function clean(text, max = 200) {
 
 /**
  * Escapes a text for Markdown and HTML in the job summary: each ASCII punctuation mark gets a backslash, `<`, `>` and
- * `&` become entities, so nothing renders as a link, a tag, an image, a mention or a table break.
+ * `&` become entities, and `@` and `$` get their own tag, because GitHub makes mail links, mentions and formulas also of
+ * escaped ones. So nothing renders as a link, a tag, an image, a mention, a formula or a table break.
  * @param {unknown} text the value
  * @param {number} max the most characters kept
  * @returns {string} the escaped text
  */
 export function md(text, max = 200) {
-  return clean(text, max).replace(/[!-/:-@[-`{-~]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' })[c] ?? '\\' + c)
+  return clean(text, max).replace(/[!-/:-@[-`{-~]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '@': '<span>@</span>', $: '<span>$</span>' })[c] ?? '\\' + c)
 }
 
 /**
@@ -79,102 +79,56 @@ export function gap(report, group, why, name = '', accepted = false) {
 /** A text or a number of the service as text; nothing for any other value, because such a value has no meaning here. */
 const plain = (value) => (typeof value === 'string' || typeof value === 'number' ? String(value).trim() : '')
 
-/** The notes of one verdict: why a version is proposed, how young a version is, and the warnings of the service. */
+const noteText = (value) => plain(value).replace(/\.$/, '')
+
+/** The notes of one verdict: what to know about the proposed version, how young a version is, and the warnings of the service. */
 function notesOf(verdict) {
-  const none = verdict.verdict === 'vulnerable' ? 'the service names no version to use instead' : ''
-  return [none, verdict.use_note, verdict.age_note, ...(Array.isArray(verdict.warnings) ? verdict.warnings : [])].map((n) => plain(n).replace(/\.$/, '')).filter(Boolean)
+  const [use, why, open] = [plain(verdict.use), noteText(verdict.use_note), Number(plain(verdict.still_open_there))]
+  const target = use ? [why, !why && open > 0 && `${use} still has ${open} known ${open === 1 ? 'vulnerability' : 'vulnerabilities'}`,
+    verdict.major_jump === true && `${use} is a new major version: it can break your code`,
+    verdict.check_that_it_exists === true && `check that ${use} exists before you use it`] : [why]
+  return [...target, noteText(verdict.age_note), ...(Array.isArray(verdict.warnings) ? verdict.warnings : []).map(noteText)].filter(Boolean)
 }
+
+/** The notes without repeats: a note that is part of another one says nothing new. */
+const withoutRepeats = (notes) => [...new Set(notes)].filter((n, i, all) => !all.some((other) => other !== n && other.includes(n)))
 
 /**
  * Takes the facts for the report out of the verdicts on one package.
  * @param {object} verdict the verdict that counts; any field can be missing or odd
  * @param {object[]} all all verdicts that can be about this package: their notes are joined, so none is lost
- * @returns {{reason: string, age: string, use: string, useAge: string, note: string}} the facts, empty when not known
+ * @returns {{reason: string, age: string, use: string, useAge: string, young: string, notes: string[]}} the facts, empty when not known; `young` is the one of the notes that says how new the version is
  */
 export function factsOf(verdict, all = [verdict]) {
   const pinned = Array.isArray(verdict.version_facts) ? verdict.version_facts.find((f) => f?.role === 'pinned') : undefined
-  return { reason: plain(verdict.reason), age: plain(pinned?.age), use: plain(verdict.use), useAge: plain(verdict.use_age), note: [...new Set([verdict, ...all].flatMap(notesOf))].join('; ') }
+  return { reason: plain(verdict.reason), age: plain(pinned?.age), use: plain(verdict.use), useAge: plain(verdict.use_age),
+    young: noteText(verdict.age_note), notes: withoutRepeats([verdict, ...all].flatMap(notesOf)) }
 }
 
-/** The findings that `fail-on` does not count, as text: "2 vulnerable". */
-function notCounted(report, { failOn }) {
-  return [[report.malware, 'malware', 'malware'], [report.wrong, 'malware', 'pointing to another package'], [report.missing, 'not-existing', 'not existing'], [report.vulnerable, 'vulnerable', 'vulnerable']]
-    .filter(([list, key]) => list.length && !failOn.has(key)).map(([list, , word]) => `${list.length} ${word}`).join(', ')
-}
+const counted = (list, one, many) => (list.length ? [`${list.length} ${list.length === 1 ? one : many}`] : [])
 
-/** The first line of the summary, also the line in the log. It never calls a run without a verdict a good result. */
-function headline(report, config, outcome) {
-  const open = report.notChecked ? `, ${report.notChecked} not checked` : ''
-  const others = notCounted(report, config)
-  if (outcome.failed) return `**Failed${open}.** ${outcome.why.join('; ')}.${others ? ` Also listed, but \`fail-on\` does not count it: ${others}.` : ''}`
-  if (others) return `**Passed${open}.** Listed below, but \`fail-on\` does not fail the job for it: ${others}.`
-  if (report.clean) return `**Passed${open}.** No known problem in what was checked${report.noted.length ? `, ${report.noted.length} with a note` : ''}.`
-  if (report.notChecked) return `**Passed${open}.** Nothing was checked.`
-  return report.files.length ? '**Passed.** No new package to check.' : '**Passed.** No supported lockfile changed, nothing was checked.'
+/**
+ * Names the findings that nobody should merge.
+ * @param {object} report the report
+ * @returns {string[]} one text per kind that was found, such as "1 package with malware"
+ */
+export function serious(report) {
+  return [...counted(report.malware, 'package with malware', 'packages with malware'),
+    ...counted(report.wrong, 'lockfile entry that points to another package', 'lockfile entries that point to another package'),
+    ...counted(report.missing, 'package that does not exist', 'packages that do not exist')]
 }
 
 /**
  * Decides whether the job fails.
  * @param {object} report the report
  * @param {{failOn: Set<string>, failClosed: boolean}} config the settings
- * @returns {{failed: boolean, why: string[]}} the result and its reasons
+ * @returns {{failed: boolean, why: string[], count: number, also: string[]}} the result, its reasons, how many things fail the job, and the serious findings that `fail-on` does not count
  */
 export function decide(report, config) {
-  const why = []
-  const count = (list, one, many, key) => { if (list.length && config.failOn.has(key)) why.push(`${list.length} ${list.length === 1 ? one : many}`) }
-  count(report.malware, 'package with malware', 'packages with malware', 'malware')
-  count(report.wrong, 'lockfile entry that points to another package', 'lockfile entries that point to another package', 'malware')
-  count(report.missing, 'package that does not exist', 'packages that do not exist', 'not-existing')
-  count(report.vulnerable, 'vulnerable package', 'vulnerable packages', 'vulnerable')
-  if (config.failClosed && report.notAccepted) why.push(`${report.notAccepted} not checked and fail-closed is set`)
-  return { failed: why.length > 0, why }
-}
-
-/** Adds a heading and a table to `out`. Rows that do not fit into the summary are counted, never dropped in silence. */
-function table(out, title, list, head, cells) {
-  if (!list.length) return
-  out.push(`### ${title}`, '', `| ${head.join(' | ')} |`, `|${'---|'.repeat(head.length)}`)
-  let shown = 0
-  for (const item of list) {
-    const row = `| ${cells(item).join(' | ')} |`
-    if (out.size + row.length > MAX_SUMMARY) break
-    out.size += Buffer.byteLength(row)
-    out.push(row)
-    shown++
-  }
-  if (shown < list.length) out.push(`| **and ${list.length - shown} more rows: the summary is full** |${' |'.repeat(head.length - 1)}`)
-  out.push('')
-}
-
-function gapCells(g) {
-  const rest = g.names.length && g.count - g.names.length
-  return [md(g.group), md(g.why), g.count, g.names.map((n) => md(n, 320)).join(', ') + (rest ? ` **and ${rest} more**` : '')]
-}
-
-const many = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
-
-/**
- * Builds the job summary in Markdown. Every text that comes from a file or the service goes through `md`.
- * @param {object} report the counts and lists of the run
- * @param {{failOn: Set<string>, failClosed: boolean}} config the settings
- * @param {{failed: boolean, why: string[]}} outcome the result and its reasons
- * @returns {string} the Markdown text
- */
-export function summaryOf(report, config, outcome) {
-  const out = Object.assign(['## Vordix Security: dependency check', ''], { size: 5000 })
-  out.push(headline(report, config, outcome), '')
-  out.push(`Looked at ${many(report.files.length, 'changed lockfile')}; sent ${many(report.sent, 'new or changed package')} (ecosystem, name and version only) to security.vordix.ai. `
-    + `\`fail-on\`: ${md([...config.failOn].join(', '))}. \`fail-closed\`: ${config.failClosed}.`, '')
-  if (!report.files.length) out.push(report.notChecked ? 'No changed lockfile could be read. The table "Not checked" says why.' : 'The README lists the supported lockfiles.', '')
-  const cells = (p) => [md(p.name, 320), md(p.version), md(p.reason ?? '')]
-  table(out, `Malware (${report.malware.length})`, report.malware, ['Package', 'Version', 'Reason'], cells)
-  table(out, `The lockfile entry points to another package (${report.wrong.length})`, report.wrong, ['File', 'Entry', 'Version', 'Points to'], (p) => [md(p.path), md(p.name, 320), md(p.version), md(p.wrong, 320)])
-  if (report.missing.length) table(out, `Does not exist (${report.missing.length})`, report.missing, ['Package', 'Version', 'Reason. Private package? Add it to `skip`'], cells)
-  table(out, `Vulnerable (${report.vulnerable.length})`, report.vulnerable, ['Package', 'Version', 'Age', 'Reason', 'Proposed version', 'Age of that version', 'Note'],
-    (p) => [md(p.name, 320), md(p.version), md(p.age || '-'), md(p.reason ?? ''), md(p.use || '-'), md(p.useAge || '-'), md(p.note || '-', 600)])
-  table(out, `No known problem, but note (${report.noted.length})`, report.noted, ['Package', 'Version', 'Age', 'Note'], (p) => [md(p.name, 320), md(p.version), md(p.age || '-'), md(p.note, 600)])
-  table(out, `Not checked (${report.notChecked})`, [...report.gaps.values()], ['Where', 'Why', 'Count', 'Names'], gapCells)
-  table(out, 'Changed lockfiles', report.files, ['File', 'Entries', 'New or changed', 'Compared with'], (f) => [md(f.path), f.entries, f.fresh, md(f.before)])
-  out.push(`${many(report.clean, 'package')} with no known problem. That means our sources list nothing. It is not proof of safety.`, '')
-  return out.join('\n')
+  const has = (key) => config.failOn.has(key)
+  const only = (malware, missing) => serious({ malware: malware ? report.malware : [], wrong: malware ? report.wrong : [], missing: missing ? report.missing : [] })
+  const why = only(has('malware'), has('not-existing'))
+  if (has('vulnerable')) why.push(...counted(report.vulnerable, 'package with known vulnerabilities', 'packages with known vulnerabilities'))
+  if (config.failClosed && report.notAccepted) why.push(`${report.notAccepted} not checked${report.notAccepted < report.notChecked ? ' that skip does not accept' : ''}`)
+  return { failed: why.length > 0, why, count: why.reduce((sum, text) => sum + parseInt(text, 10), 0), also: only(!has('malware'), !has('not-existing')) }
 }

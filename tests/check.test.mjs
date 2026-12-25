@@ -10,10 +10,14 @@ import { run } from '../check.mjs'
 import { parseLockfile } from '../lockfiles.mjs'
 import { parseSettings } from '../registry-settings.mjs'
 import { clean, md } from '../report.mjs'
-import { HERE, fixture, git, label, npmLock, reply, repo, sent, smart, stub } from './helpers.mjs'
+import { HERE, fixture, git, label, npmLock, plainText, reply, repo, sent, smart, stub } from './helpers.mjs'
 
 const SCRIPT = join(HERE, '..', 'check.mjs')
 const noSleep = { sleep: async () => {} }
+
+/** The summary without the tags and links that we write ourselves, the folded part only once: nothing else in it may render. */
+const ours = (text) => ['<details>', '</details>', '<summary>', '</summary>'].reduce((t, tag) => t.replace(tag, ''), text)
+  .replace(/<br>|<span>[@$]<\/span>|\]\(https:\/\/security\.vordix\.ai[\w/@%.-]*\)/g, '')
 
 describe('action.yml', () => {
   const yml = readFileSync(join(HERE, '..', 'action.yml'), 'utf8')
@@ -33,7 +37,9 @@ describe('text safety', () => {
     assert.ok(clean('a'.repeat(500)).length < 210)
   })
   it('escapes Markdown and HTML', () => {
-    const out = md('<img src=x onerror=1> [a](http://x) `c` | @team *b* & ![i]')
+    const full = md('<img src=x onerror=1> [a](http://x) `c` | @team $x$ *b* & ![i]')
+    assert.ok(full.includes('<span>@</span>team') && full.includes('<span>$</span>x<span>$</span>'), full)
+    const out = full.replace(/<span>[@$]<\/span>/g, '')
     assert.ok(!/[<>]/.test(out) && out.includes('\\|'), out)
     assert.ok(!/(^|[^\\])[[\]()`*|@]/.test(out.replace(/&[a-z]+;/g, '')), out)
   })
@@ -176,8 +182,9 @@ describe('the check of a pull request', () => {
     const env = { ...r.env, VORDIX_SECURITY_URL: s.url }
     const out = await run(env, { cwd: r.dir })
     assert.equal(out.code, 1)
-    assert.match(out.summary, /Failed\.\*\* 1 package with malware; 1 package that does not exist\./)
-    assert.match(out.summary, /### Vulnerable \(1\)/)
+    assert.match(out.line, /Failed: 1 package with malware, 1 package that does not exist$/)
+    assert.match(out.summary, /^## ❌ Failed: 2 problems to solve\n/)
+    assert.match(out.summary, /### ⚠️ Known vulnerabilities \(1\)/)
     assert.match(out.summary, /9\\\.9\\\.9/)
     assert.equal((await run({ ...env, 'INPUT_FAIL-ON': 'malware' }, { cwd: r.dir })).code, 1)
     assert.equal((await run({ ...env, 'INPUT_FAIL-ON': 'not-existing,vulnerable' }, { cwd: r.dir })).code, 1)
@@ -255,7 +262,7 @@ describe('the service does not help', () => {
     const env = { ...r.env, VORDIX_SECURITY_URL: s.url }
     const out = await run(env, { cwd: r.dir, ...noSleep })
     assert.equal(out.code, 0)
-    assert.match(out.summary, /### Not checked \(2\)/)
+    assert.match(out.summary, /### ❔ Not checked \(2\)/)
     assert.match(out.summary, /service not reachable/)
     assert.equal((await run({ ...env, 'INPUT_FAIL-CLOSED': 'true' }, { cwd: r.dir, ...noSleep })).code, 1)
   })
@@ -266,7 +273,7 @@ describe('the service does not help', () => {
     const waits = []
     const out = await run({ ...r.env, VORDIX_SECURITY_URL: s.url }, { cwd: r.dir, sleep: async (ms) => { waits.push(ms) } })
     assert.deepEqual(waits, [7000, 7000])
-    assert.match(out.summary, /2 packages with no known problem/)
+    assert.match(out.summary, /\*\*2\*\* with no known problem/)
   })
 
   it('answers 429 until the time limit: not checked, the job passes', async () => {
@@ -305,34 +312,35 @@ describe('nothing to check', () => {
     const r = repo({ head: { 'docs.md': 'x' } })
     const out = await run({ ...r.env }, { cwd: r.dir })
     assert.equal(out.code, 0)
-    assert.match(out.summary, /No supported lockfile changed/)
+    assert.match(out.summary, /no supported lockfile changed/)
   })
 })
 
 describe('hostile input', () => {
   it('names with Markdown, HTML, workflow commands and control characters are not sent and not rendered', async () => {
     const s = await stub(smart)
-    const evil = ['<img src=x onerror=alert(1)>', '::error::owned', 'a|b\nc', '[x](http://evil.example)', '@everyone', 'x'.repeat(400)]
+    const evil = ['<img src=x onerror=alert(1)>', '::error::owned', 'a|b\nc', '[x](http://evil.example)', '@everyone', 'x'.repeat(400), '</details><details>', '<br><summary>', '$\\text{ok}$ a@b.example']
     const r = repo({ head: { 'package-lock.json': npmLock(Object.fromEntries(evil.map((n) => [n, '1.0.0']))) } })
     const out = await run({ ...r.env, VORDIX_SECURITY_URL: s.url }, { cwd: r.dir })
     assert.deepEqual(sent(s), []) // none of these is a valid package name
-    assert.ok(!/<[a-z]/i.test(out.summary))
+    assert.ok(!/<[a-z]/i.test(ours(out.summary)))
     assert.ok(!/^::/m.test(out.summary) && !out.summary.includes('::error'))
-    assert.ok(!out.summary.includes('](http'))
+    assert.ok(!ours(out.summary).includes('](http'))
+    assert.ok(!/[@$]/.test(ours(out.summary)), 'GitHub renders an escaped @ or $ too')
   })
 
   it('text from the service is escaped too', async () => {
     const s = await stub((p, res) => reply(res, p.map((x) => ({ package: label(x), verdict: 'use_instead', reason: '<script>alert(1)</script> ::warning::x [a](http://e.example)', use: '`1.0`|2' }))))
     const r = repo({ head: { 'package-lock.json': npmLock({ one: '1.0.0' }) } })
     const out = await run({ ...r.env, VORDIX_SECURITY_URL: s.url }, { cwd: r.dir })
-    assert.ok(!out.summary.includes('<script>') && !out.summary.includes('::warning') && !out.summary.includes('](http'))
+    assert.ok(!out.summary.includes('<script>') && !out.summary.includes('::warning') && !ours(out.summary).includes('](http'))
   })
 
   it('states the facts: ages, the proposed version, the note; and names a clean package that is very new', async () => {
     const facts = (age) => [{ version: '9.9.9', role: 'target', age: '8 months' }, { version: '1.0.0', role: 'pinned', age }]
     const answers = {
-      old: { verdict: 'use_instead', reason: '5 known vulnerabilities, worst critical', use: '9.9.9', use_age: '8 months', use_note: '9.9.9 clears all 5', version_facts: facts('7 years') },
-      stuck: { verdict: 'vulnerable', reason: '1 known vulnerability, worst medium', warnings: ['version 1.0.0 is deprecated'] },
+      old: { verdict: 'use_instead', reason: '5 known vulnerabilities, worst critical', use: '9.9.9', use_age: '8 months', use_note: '9.9.9 clears all 5 known vulnerabilities of 1.0.0.', version_facts: facts('7 years') },
+      stuck: { verdict: 'vulnerable', reason: '1 known vulnerability, worst medium', warnings: ['version 1.0.0 is deprecated in the npm registry: it still installs, but its maintainers advise another version'] },
       young: { verdict: 'no_known_problem', age_note: '1.0.0 was released 7 hours ago', version_facts: facts('7 hours') },
       plain: { verdict: 'no_known_problem', version_facts: facts('2 years') },
       odd: { verdict: 'no_known_problem', version_facts: 'x', warnings: 'x' },
@@ -340,37 +348,77 @@ describe('hostile input', () => {
     const s = await stub((p, res) => reply(res, p.map((x) => ({ package: label(x), ...answers[x.name] }))))
     const r = repo({ head: { 'package-lock.json': npmLock(Object.fromEntries(Object.keys(answers).map((n) => [n, '1.0.0']))) } })
     const out = await run({ ...r.env, VORDIX_SECURITY_URL: s.url }, { cwd: r.dir })
-    const text = out.summary.replace(/\\(.)/g, '$1')
+    const text = plainText(out.summary)
     assert.equal(out.code, 0)
-    assert.match(text, /\*\*Passed\.\*\* Listed below, but `fail-on` does not fail the job for it: 2 vulnerable\./)
-    assert.ok(text.includes('| old | 1.0.0 | 7 years | 5 known vulnerabilities, worst critical | 9.9.9 | 8 months | 9.9.9 clears all 5 |'), text)
-    assert.ok(text.includes('| stuck | 1.0.0 | - | 1 known vulnerability, worst medium | - | - | the service names no version to use instead; version 1.0.0 is deprecated |'), text)
-    assert.ok(text.includes('### No known problem, but note (1)') && text.includes('| young | 1.0.0 | 7 hours | 1.0.0 was released 7 hours ago |'), text)
-    assert.ok(text.includes('3 packages with no known problem.'))
+    assert.match(text, /^## ⚠️ Passed, but 2 packages with known vulnerabilities\n/)
+    assert.ok(text.includes('| **old** | 1.0.0<br>7 years old | **9.9.9**<br>8 months old | 🔴 [5 known vulnerabilities, worst critical](https://security.vordix.ai/packages/npm/old)<br>9.9.9 fixes all 5 |'), text)
+    assert.ok(text.includes('| **stuck** | 1.0.0 | No version to propose | 🟡 [1 known vulnerability, worst medium](https://security.vordix.ai/packages/npm/stuck)<br>Deprecated in the npm registry: its maintainers advise another version |'), text)
+    assert.ok(text.indexOf('**old**') < text.indexOf('**stuck**'), 'the worst comes first')
+    assert.ok(text.includes('### 👀 No known problem, but look at these (1)') && text.includes('- **young** 1.0.0: released 7 hours ago'), text)
+    assert.ok(text.includes('**3** with no known problem'))
   })
 
   it('a passed run without a finding says so in the first line', async () => {
     const s = await stub(smart)
     const r = repo({ head: { 'package-lock.json': npmLock({ fine: '1.0.0' }) } })
     const out = await run({ ...r.env, VORDIX_SECURITY_URL: s.url }, { cwd: r.dir })
-    assert.match(out.summary, /\*\*Passed\.\*\* No known problem in what was checked\./)
+    assert.match(out.summary, /^## ✅ Passed: no known problem in 1 package\n/)
   })
 
   it('the first line never calls it a good result when nothing was checked', async () => {
     const good = await stub(smart)
-    const first = async (o, url = good.url) => { const r = repo(o); return (await run({ ...r.env, VORDIX_SECURITY_URL: url }, { cwd: r.dir, sleep: async () => {} })).summary.split('\n')[2] }
+    const first = async (o, url = good.url) => { const r = repo(o); return (await run({ ...r.env, VORDIX_SECURITY_URL: url }, { cwd: r.dir, sleep: async () => {} })).line }
     const lock = { 'package-lock.json': npmLock({ one: '1.0.0', 'a-malware': '1.0.0' }) }
-    assert.equal(await first({ head: { 'a.txt': 'x' } }), '**Passed.** No supported lockfile changed, nothing was checked.')
-    assert.equal(await first({ root: lock, head: { 'package-lock.json': lock['package-lock.json'] + '\n' } }), '**Passed.** No new package to check.')
-    assert.equal(await first({ head: lock }, 'http://127.0.0.1:1'), '**Passed, 2 not checked.** Nothing was checked.')
-    assert.equal(await first({ head: { 'Cargo.lock': 'x' } }), '**Passed, 1 not checked.** Nothing was checked.')
+    assert.equal(await first({ head: { 'a.txt': 'x' } }), '⚪ Nothing to check: no supported lockfile changed')
+    assert.equal(await first({ root: lock, head: { 'package-lock.json': lock['package-lock.json'] + '\n' } }), '⚪ Nothing to check: no new or changed package')
+    assert.equal(await first({ head: lock }, 'http://127.0.0.1:1'), '⚠️ Nothing was checked: 2 not checked')
+    assert.equal(await first({ head: { 'Cargo.lock': 'x' } }), '⚠️ Nothing was checked: 1 not checked')
+  })
+
+  it('says what to do about malware, for each sentence of the service', async () => {
+    const answers = {
+      'one-version': { reason: 'malware (MAL-1), malware in this version', use: '1.0.1', use_age: '15 months', use_note: '1.0.1 is a later version that no malware report names.' },
+      'next-major': { reason: 'malware (PRE-MAL-x), malware in this version', use: '2.0.0', major_jump: true },
+      'every-version': { reason: 'malware (MAL-2), malware: remove it' },
+      removed: { reason: 'malware (MAL-3) in this package, and the registry no longer has it: no version is one to install' },
+      holder: { reason: "the registry's answer: placeholder (npm security-holder for a removed package)" },
+    }
+    const s = await stub((p, res) => reply(res, p.map((x) => ({ package: label(x), verdict: 'do_not_install', ...answers[x.name] }))))
+    const r = repo({ head: { 'package-lock.json': npmLock(Object.fromEntries(Object.keys(answers).map((n) => [n, '1.0.0']))) } })
+    const text = plainText((await run({ ...r.env, VORDIX_SECURITY_URL: s.url }, { cwd: r.dir })).summary)
+    const row = (name) => text.split('\n').find((l) => l.startsWith(`| [**${name}**]`))
+    const stolen = 'If somebody installed it, treat that computer and its passwords as stolen.'
+    assert.ok(row('one-version').endsWith(`| This version is malware (MAL-1). | Change to **1.0.1** (15 months old). ${stolen} |`), text)
+    assert.ok(row('next-major').endsWith(`| Change to **2.0.0**. ${stolen}<br>2.0.0 is a new major version: it can break your code |`), text)
+    assert.ok(row('every-version').endsWith(`| Every version of this package is malware (MAL-2). | Remove it. ${stolen} |`), text)
+    assert.ok(row('removed').endsWith(`| Malware (MAL-3) in this package, and the registry no longer has it: no version is one to install | Remove it. ${stolen} |`), text)
+    assert.ok(row('holder').endsWith('| The registry took this package down. Only an empty placeholder is left. | Remove it. |'), text)
+  })
+
+  it('gives one number of "not checked" in the title, the counts and the log, and says what skip accepts', async () => {
+    const s = await stub(smart)
+    const lock = npmLock({ fine: '1.0.0', '@corp/a': '1.0.0', '@corp/b': '1.0.0' })
+    const go = async (head) => { const r = repo({ head }); return run({ ...r.env, VORDIX_SECURITY_URL: s.url, INPUT_SKIP: '@corp' }, { cwd: r.dir }) }
+    const accepted = await go({ 'package-lock.json': lock })
+    assert.equal(accepted.line, '✅ Passed: no known problem in 1 package, 2 not checked (accepted by skip)')
+    const mixed = await go({ 'package-lock.json': lock, 'Cargo.lock': 'x' })
+    assert.equal(mixed.line, '⚠️ Passed, but 3 not checked (2 of them accepted by skip)')
+    for (const [out, n] of [[accepted, 2], [mixed, 3]]) assert.ok(out.notChecked === n && out.summary.includes(`❔ **${n}** not checked`))
+  })
+
+  it('a link never leaves the package pages', async () => {
+    const s = await stub((p, res) => reply(res, p.map((x) => ({ package: label(x), verdict: 'vulnerable', reason: '1 known vulnerability, worst constructor' }))))
+    const r = repo({ head: { 'go.mod': 'module x\n\ngo 1.22\n\nrequire (\n\texample.com/ok v1.0.0\n\texample.com/../../../about v1.0.0\n)\n' } })
+    const out = await run({ ...r.env, VORDIX_SECURITY_URL: s.url }, { cwd: r.dir })
+    assert.ok(out.summary.includes('/packages/go/example.com/ok)') && !/\]\([^)]*\.\.\//.test(out.summary) && !out.summary.includes('native code'))
   })
 
   it('a failed run also names the findings that fail-on does not count', async () => {
     const s = await stub(smart)
     const r = repo({ head: { 'package-lock.json': npmLock({ 'evil-malware': '1.0.0', 'vuln-lib': '1.0.0' }) } })
     const out = await run({ ...r.env, VORDIX_SECURITY_URL: s.url, 'INPUT_FAIL-ON': 'vulnerable' }, { cwd: r.dir })
-    assert.match(out.summary, /Failed\.\*\* 1 vulnerable package\. Also listed, but `fail-on` does not count it: 1 malware\./)
+    assert.equal(out.line, '❌ Failed: 1 package with known vulnerabilities. Also found: 1 package with malware')
+    assert.match(out.summary, /🛑 \*\*1\*\* to fix before you merge[^]*evil\\-malware/)
   })
 
   it('odd values of the service never stop the run, and the warning of an unchecked package is kept', async () => {
@@ -384,9 +432,9 @@ describe('hostile input', () => {
     const s = await stub((p, res) => reply(res, p.map((x) => ({ package: label(x), ...answers[x.name] }))))
     const r = repo({ head: { 'package-lock.json': npmLock(Object.fromEntries(Object.keys(answers).map((n) => [n, '1.0.0']))) } })
     const out = await run({ ...r.env, VORDIX_SECURITY_URL: s.url }, { cwd: r.dir })
-    const text = out.summary.replace(/\\(.)/g, '$1')
-    assert.match(text, /Failed, 1 not checked\.\*\* 1 package with malware\./)
-    assert.ok(text.includes('open@1.0.0 (other versions of this package are reported as malware)') && !text.includes('No known problem, but note'), text)
+    const text = plainText(out.summary)
+    assert.equal(out.line, '❌ Failed: 1 package with malware')
+    assert.ok(text.includes('stolen.<br>Kept |') && text.includes('open@1.0.0 (other versions of this package are reported as malware)') && !text.includes('No known problem, but look at these'), text)
   })
 
   it('a symbolic link as lockfile is not followed', async () => {
@@ -420,7 +468,7 @@ describe('as a process', () => {
     child.stdout.on('data', (c) => { stdout += c })
     const code = await new Promise((resolve) => child.on('close', resolve))
     assert.equal(code, 1)
-    assert.match(readFileSync(summary, 'utf8'), /### Malware \(1\)/)
+    assert.match(readFileSync(summary, 'utf8'), /Every version of this package is malware \(MAL\\-1\)/)
     const commands = stdout.split('\n').filter((l) => l.startsWith('::'))
     assert.deepEqual(commands, ['::error title=Vordix dependency check::The check failed. The job summary names the packages.'])
   })

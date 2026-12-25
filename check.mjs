@@ -13,14 +13,15 @@
  *
  * Node 24 built-ins only, no dependencies, no build step. The other files: repository.mjs (git), lockfiles.mjs with
  * lockfiles-npm.mjs, lockfiles-python-go.mjs and requirements.mjs (the parsers), registry-settings.mjs (.npmrc and similar
- * files), report.mjs (the job summary).
+ * files), report.mjs (the findings and the result), summary.mjs (the job summary).
  */
 import { appendFileSync, readFileSync } from 'node:fs'
 import { posix } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { NotReadable, isRequirements, isSupported, parseLockfile, requirementsOptions } from './lockfiles.mjs'
 import { SETTINGS_FILES, parseSettings } from './registry-settings.mjs'
-import { clean, decide, factsOf, gap, newReport, summaryOf } from './report.mjs'
+import { clean, decide, factsOf, gap, newReport } from './report.mjs'
+import { resultLine, summaryOf } from './summary.mjs'
 import { Repository } from './repository.mjs'
 
 const MAX_PACKAGES = 600 // sent per run; 40 requests of 15
@@ -174,7 +175,7 @@ function isAbout(verdict, e) {
 const KINDS = { do_not_install: 'malware', does_not_exist: 'missing', use_instead: 'vulnerable', vulnerable: 'vulnerable' }
 const WORST_FIRST = ['malware', 'missing', 'vulnerable']
 
-const withNote = (e, note) => `${e.name}@${e.version}${note ? ` (${note})` : ''}`
+const withNote = (e, notes) => `${e.name}@${e.version}${notes.length ? ` (${notes.join('; ')})` : ''}`
 
 /** Puts the verdicts into the report. When several packages share a label, the worst verdict counts for all of them. */
 function applyVerdicts(report, sent, verdicts) {
@@ -188,24 +189,24 @@ function applyVerdicts(report, sent, verdicts) {
     if (kind) {
       report[kind].push({ ...e, ...factsOf(mine.find((x) => KINDS[x.verdict] === kind), mine) })
     } else if (mine.length < sharing || !mine.length) gap(report, 'service', 'no verdict in the answer', `${e.name}@${e.version}`)
-    else if (open) gap(report, 'service', `${open.verdict === 'not_known' ? 'not known to the service' : 'not checked'}: ${clean(factsOf(open).reason, 120)}`, withNote(e, factsOf(open, mine).note))
+    else if (open) gap(report, 'service', `${open.verdict === 'not_known' ? 'not known to the service' : 'not checked'}: ${clean(factsOf(open).reason, 120)}`, withNote(e, factsOf(open, mine).notes))
     else {
       report.clean++
       const facts = factsOf(mine[0], mine)
-      if (facts.note) report.noted.push({ ...e, ...facts })
+      if (facts.notes.length) report.noted.push({ ...e, ...facts })
     }
   }
-  for (const v of verdicts) if (v?.verdict === 'do_not_install' && !used.has(v)) report.malware.push({ name: String(v.package), version: '?', reason: `${v.reason} (this name matches no package that was sent)` })
+  for (const v of verdicts) if (v?.verdict === 'do_not_install' && !used.has(v)) report.malware.push({ name: String(v.package), version: '?', reason: `${factsOf(v).reason} (this name matches no package that was sent)` })
 }
 
 async function askAll(report, toCheck, o) {
   const list = [...toCheck.values()]
   for (const e of list.slice(MAX_PACKAGES)) gap(report, 'service', `more than ${MAX_PACKAGES} new packages in one run`, `${e.name}@${e.version}`)
   const sent = list.slice(0, MAX_PACKAGES)
-  report.sent = sent.length
   let down = 0
   for (let i = 0; i < sent.length; i += BATCH) {
     const batch = sent.slice(i, i + BATCH)
+    if (down < 2) report.sent += batch.length
     const answer = down >= 2 ? { why: 'service not answering, not asked again in this run' } : await askBatch(batch, o)
     if (answer.verdicts) { down = 0; applyVerdicts(report, batch, answer.verdicts); continue }
     down++
@@ -313,15 +314,15 @@ export async function run(env, io = {}) {
   await askAll(report, toCheck, { url: (env.VORDIX_SECURITY_URL || 'https://security.vordix.ai') + '/mcp', fetchImpl: io.fetchImpl ?? fetch,
     sleep: io.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))), now, deadline: now() + TOTAL_MS })
   const outcome = decide(report, config)
-  return { code: outcome.failed ? 1 : 0, summary: summaryOf(report, config, outcome), notChecked: report.notChecked }
+  return { code: outcome.failed ? 1 : 0, summary: summaryOf(report, config, outcome), line: resultLine(report, outcome), notChecked: report.notChecked }
 }
 
 async function main() {
   try {
-    const { code, summary, notChecked } = await run(process.env)
+    const { code, summary, line, notChecked } = await run(process.env)
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary + '\n')
     else console.log(summary)
-    console.log(clean(summary.split('\n').find((l) => l.startsWith('**')) ?? '', 300).replace(/[*\\]/g, ''))
+    console.log(clean(line, 300))
     if (code) console.log('::error title=Vordix dependency check::The check failed. The job summary names the packages.')
     else if (notChecked) console.log(`::warning title=Vordix dependency check::Passed, but ${notChecked} not checked. The job summary names them.`)
     process.exitCode = code
