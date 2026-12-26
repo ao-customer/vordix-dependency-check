@@ -51,11 +51,12 @@ export function md(text, max = 200) {
 }
 
 /**
- * Makes an empty report.
+ * Makes an empty report. `dataGaps`: what the service says of records that are missing or outdated in its own data; it
+ * fails no job, because no package was left unchecked for it.
  * @returns {object} the lists and counts of one run
  */
 export function newReport() {
-  return { malware: [], wrong: [], missing: [], vulnerable: [], noted: [], clean: 0, gaps: new Map(), notChecked: 0, notAccepted: 0, files: [], sent: 0 }
+  return { malware: [], wrong: [], missing: [], vulnerable: [], noted: [], clean: 0, gaps: new Map(), notChecked: 0, notAccepted: 0, files: [], sent: 0, dataGaps: new Set() }
 }
 
 /**
@@ -107,15 +108,42 @@ export function factsOf(verdict, all = [verdict]) {
 
 const counted = (list, one, many) => (list.length ? [`${list.length} ${list.length === 1 ? one : many}`] : [])
 
+const split = (list, is) => [list.filter(is), list.filter((p) => !is(p))]
+
+/**
+ * Whether the registry took a package down or into quarantine and no malware report names it: that is not called malware.
+ * @param {{reason?: string}} p a package with the verdict do_not_install
+ * @returns {boolean} true for npm's placeholder and PyPI's quarantine without a report
+ */
+export const isBlocked = (p) => /^the registry's answer: placeholder\b/.test(p.reason) || (isQuarantined(p) && !/ reported as malware \(/.test(p.reason))
+
+/**
+ * Whether PyPI holds a project in quarantine.
+ * @param {{reason?: string}} p a package with the verdict do_not_install
+ * @returns {boolean} true for the service's sentence on a quarantine
+ */
+export const isQuarantined = (p) => /^quarantined by PyPI\b/.test(p.reason)
+
+/**
+ * Whether the registry had a package or version and removed it: no typing error.
+ * @param {{reason?: string}} p a package with the verdict does_not_exist
+ * @returns {boolean} true for the service's sentence on a removal
+ */
+export const isRemoved = (p) => /^removed from (npm|PyPI)\b/.test(p.reason)
+
 /**
  * Names the findings that nobody should merge.
  * @param {object} report the report
  * @returns {string[]} one text per kind that was found, such as "1 package with malware"
  */
 export function serious(report) {
-  return [...counted(report.malware, 'package with malware', 'packages with malware'),
+  const [blocked, malware] = split(report.malware, isBlocked)
+  const [removed, missing] = split(report.missing, isRemoved)
+  return [...counted(malware, 'package with malware', 'packages with malware'),
+    ...counted(blocked, 'package that the registry blocked', 'packages that the registry blocked'),
     ...counted(report.wrong, 'lockfile entry that points to another package', 'lockfile entries that point to another package'),
-    ...counted(report.missing, 'package that does not exist', 'packages that do not exist')]
+    ...counted(removed, 'package that was removed from the registry', 'packages that were removed from the registry'),
+    ...counted(missing, 'package that does not exist', 'packages that do not exist')]
 }
 
 /**

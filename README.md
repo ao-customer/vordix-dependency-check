@@ -93,9 +93,11 @@ is checked.
 ## What is sent and what is not
 
 The action sends the ecosystem, the name and the version of each package to `https://security.vordix.ai/mcp`, in groups of
-15. It sends no file, no path, no URL and no repository name. The service does not store them. **To find out whether a
-package exists, the service asks the public registry of the ecosystem about names that it does not know.** More:
-[privacy](https://security.vordix.ai/about/data#privacy).
+15. It sends no file, no path, no URL and no repository name. The request also names the action and its version. The service
+does not store them.
+
+Our server can ask the public registry, for example npm or PyPI, about a package or the packages that it needs. It sends only
+the package name and sometimes the version. More: [privacy](https://security.vordix.ai/about/data#privacy).
 
 It does not send, and lists as "not checked":
 
@@ -130,6 +132,8 @@ and keep a package from being checked. Such a package is named in the summary: r
 - Files over 10 MB, files that are not UTF-8 text, and requirements files that name another encoding are "not checked".
 - Submodules are not looked at.
 - When the service does not answer, the packages are "not checked" and the job passes, unless `fail-closed` is `true`.
+- When the service knows that records are missing or outdated in its own data, the summary says which. That is a note: it fails
+  no job, also with `fail-closed`, because no package is left unchecked for it.
 - A pull request that changes only a registry setting such as `.npmrc`, and no lockfile, is not looked at.
 
 ## Job summary
@@ -144,6 +148,7 @@ have something to say:
 | ⚠️ Known vulnerabilities | Your version and its age, the version to change to and its age, and why. The worst comes first |
 | 👀 No known problem, but look at these | Hints that never fail the job, for example: released less than 3 days ago, deprecated, other versions were malware |
 | ❔ Not checked | The file, the reason and the names, up to 200 per reason, then the number of the others |
+| ℹ️ Our data has a gap | Which records the service knows to be missing or outdated in its own data |
 | Details of this run | Folded: the changed lockfiles, what was sent, `fail-on` and `fail-closed` |
 
 The log shows the result line too, and one warning when the job passes with something not checked. When the summary gets
@@ -165,6 +170,7 @@ can read all of it:
 | `lockfiles-python-go.mjs` | The parsers for uv, Poetry, `pylock.toml` and Go |
 | `requirements.mjs` | The parser for requirements files |
 | `registry-settings.mjs` | `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `pnpm-workspace.yaml` |
+| `answer.mjs` | What the answer of the service says about each package |
 | `report.mjs` | The findings, the result, and the escaping of texts |
 | `summary.mjs` | The job summary |
 

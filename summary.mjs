@@ -3,7 +3,7 @@
  * fix, what to update, what was not checked. Technical details are folded. Every text of a file or of the service goes
  * through `md`; the only links go to our own site.
  */
-import { md, serious } from './report.mjs'
+import { isBlocked, isQuarantined, isRemoved, md, serious } from './report.mjs'
 
 const SITE = 'https://security.vordix.ai'
 const MAX_SUMMARY = 900_000 // GitHub refuses a job summary over 1 MiB
@@ -86,12 +86,25 @@ const SHORTER = [
 ]
 const hint = (note) => md(sentence(SHORTER.reduce((text, [long, short]) => text.replace(long, short), note)), 320)
 
+/** The last sentence of the service's note on a version under 3 days old: here it stands once, above the list. */
+const WHY_YOUNG = 'In the 8 big package attacks of 2026 the first report in our sources came 2 to 20 hours after the release'
+
 const STOLEN = 'If somebody installed it, treat that computer and its passwords as stolen.'
+
+const NO_CACHE = 'Do not install it from a cache or another source.'
+
+/** A project that PyPI holds in quarantine: malware only when a report says so. */
+function quarantineWords(p) {
+  const ids = / reported as malware \(([^)]+)\)/.exec(p.reason)?.[1]
+  const held = 'PyPI put this project in quarantine: PyPI calls it generally unsafe for use and offers no file of it.'
+  return [held + (ids ? ` Versions of this package are reported as malware (${md(ids)}).` : ''), [`Remove it. ${NO_CACHE}${ids ? ` ${STOLEN}` : ''}`, ...(p.notes ?? []).map(hint)].join('<br>')]
+}
 
 /** Malware in the words of a person: the problem and what to do. A sentence of the service that we do not know stays as it is. */
 function malwareWords(p) {
+  if (isQuarantined(p)) return quarantineWords(p)
   const [, ids, scope] = /^malware \(([^)]+)\), (malware: remove it|malware in this version)$/.exec(p.reason) ?? []
-  const placeholder = /^the registry's answer: placeholder\b/.test(p.reason)
+  const placeholder = isBlocked(p)
   const problem = placeholder ? 'The registry took this package down. Only an empty placeholder is left.'
     : ids ? `${scope === 'malware: remove it' ? 'Every version of this package' : 'This version'} is malware (${md(ids)}).`
       : /^malware\b/i.test(p.reason) ? md(sentence(p.reason), 320) : `Malware: ${md(p.reason, 320)}`
@@ -109,7 +122,7 @@ function urgentSection(out, report) {
   const list = [
     ...report.malware.map((p) => [linked(name(p), p) + ` ${md(p.version)}`, ...malwareWords(p)]),
     ...report.wrong.map((p) => [`${name(p)} ${md(p.version)}`, `The lockfile downloads something else: ${md(p.wrong, 320)}`, `Ask the author why. Then create the entry again in ${md(p.path)}.`]),
-    ...report.missing.map((p) => [`${name(p)} ${md(p.version)}`, [missingWords(p), ...p.notes.map(hint)].join('<br>'), 'Check the name and the version. Is it your private package? Add it to the input `skip`.']),
+    ...report.missing.map((p) => [`${name(p)} ${md(p.version)}`, [missingWords(p), ...p.notes.map(hint)].join('<br>'), isRemoved(p) ? 'Do not install it, also not from a cache or another source. Change to another version or package.' : 'Check the name and the version. Is it your private package? Add it to the input `skip`.']),
   ]
   if (!list.length) return
   out.push(`### 🛑 Fix before you merge (${list.length})`, '')
@@ -135,8 +148,8 @@ function notedSection(out, report) {
   const full = (text) => `- ${text}`
   out.push(`### 👀 No known problem, but look at these (${report.noted.length})`, '')
   if (young.length) {
-    out.push('**Very new versions.** A hijacked release is often noticed only after hours. If you can, wait until the version is 3 days old.', '')
-    rows(out, young, (p) => `- ${name(p)} ${md(p.version)}: ${p.age ? `released ${md(p.age)} ago` : md(p.young, 320)}`, full)
+    out.push(`**Very new versions.** ${WHY_YOUNG}.`, '')
+    rows(out, young, (p) => `- ${name(p)} ${md(p.version)}: ${hint(p.young.replace(`. ${WHY_YOUNG}`, ''))}`, full)
   }
   if (others.length) {
     if (young.length) out.push('**Other hints**', '')
@@ -151,6 +164,13 @@ function gapsSection(out, report) {
     const rest = g.names.length && g.count - g.names.length
     return [g.group === 'service' ? 'our service' : md(g.group), md(g.why), g.count, g.names.map((n) => md(n, 320)).join(', ') + (rest ? ` **and ${rest} more**` : '')]
   })
+}
+
+/** What the service says of a gap in its own data, each sentence once. */
+function dataGapSection(out, report) {
+  if (!report.dataGaps.size) return
+  out.push('### ℹ️ Our data has a gap', '', 'We know that some records are missing or outdated in our data, so the result can be incomplete. Run the check again later.', '')
+  rows(out, [...report.dataGaps], (text) => `- ${md(text, 400)}`, (text) => `- ${text}`)
 }
 
 function detailsSection(out, report, config) {
@@ -179,6 +199,7 @@ export function summaryOf(report, config, outcome) {
   vulnerableSection(out, report, config)
   notedSection(out, report)
   gapsSection(out, report)
+  dataGapSection(out, report)
   if (report.clean) out.push(`"No known problem" means: our sources list nothing about ${report.clean === 1 ? 'this package' : `these ${report.clean} packages`}. It is not proof of safety.`, '')
   detailsSection(out, report, config)
   return out.join('\n')

@@ -13,17 +13,19 @@
  *
  * Node 24 built-ins only, no dependencies, no build step. The other files: repository.mjs (git), lockfiles.mjs with
  * lockfiles-npm.mjs, lockfiles-python-go.mjs and requirements.mjs (the parsers), registry-settings.mjs (.npmrc and similar
- * files), report.mjs (the findings and the result), summary.mjs (the job summary).
+ * files), answer.mjs (the service's answer), report.mjs (the findings and the result), summary.mjs (the job summary).
  */
 import { appendFileSync, readFileSync } from 'node:fs'
 import { posix } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { readAnswer } from './answer.mjs'
 import { NotReadable, isRequirements, isSupported, parseLockfile, requirementsOptions } from './lockfiles.mjs'
 import { SETTINGS_FILES, parseSettings } from './registry-settings.mjs'
 import { clean, decide, factsOf, gap, newReport } from './report.mjs'
 import { resultLine, summaryOf } from './summary.mjs'
 import { Repository } from './repository.mjs'
 
+const CLIENT = 'vordix-dependency-check-action/1.2.0' // the tag of this release; the service names packages in groups only for an action that says one
 const MAX_PACKAGES = 600 // sent per run; 40 requests of 15
 const BATCH = 15 // the service looks up at most 15 unknown pinned packages per call
 const REQUEST_MS = 30_000
@@ -112,22 +114,11 @@ async function readBounded(resp) {
   return Buffer.concat(chunks).toString('utf8')
 }
 
-function verdictsOf(body) {
-  const data = body.trimStart().startsWith('{') ? body : body.split('\n').find((l) => l.startsWith('data:'))?.slice(5) ?? ''
-  const result = JSON.parse(data)?.result
-  const text = result?.content?.[0]?.text
-  if (typeof text !== 'string') throw new Error('unreadable answer')
-  if (result.isError) return { error: clean(text, 200) }
-  const verdicts = JSON.parse(text)?.verdicts
-  if (!Array.isArray(verdicts)) throw new Error('unreadable answer')
-  return { verdicts }
-}
-
 /**
  * Asks the service about one batch. Waits for Retry-After on HTTP 429 and retries a failed call twice, always inside the deadline.
  * @param {{eco: string, name: string, version: string}[]} batch the packages (at most 15)
  * @param {{url: string, fetchImpl: Function, sleep: Function, now: Function, deadline: number}} o the service address, helpers and the end time in ms
- * @returns {Promise<{verdicts?: object[], why?: string}>} the verdicts, or the reason that the batch is not checked
+ * @returns {Promise<{verdicts?: object[], dataGap?: string, why?: string}>} the verdicts with the service's sentence on a gap in its data, or the reason that the batch is not checked
  */
 export async function askBatch(batch, o) {
   const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'check_packages',
@@ -137,9 +128,9 @@ export async function askBatch(batch, o) {
   for (let tries = 0; tries < 8 && o.now() < o.deadline; tries++) {
     try {
       const resp = await o.fetchImpl(o.url, { method: 'POST', body, signal: AbortSignal.timeout(REQUEST_MS), redirect: 'error',
-        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'user-agent': 'vordix-dependency-check-action' } })
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'user-agent': CLIENT } })
       if (resp.status === 200) {
-        const answer = verdictsOf(await readBounded(resp))
+        const answer = readAnswer(await readBounded(resp))
         return answer.error ? { why: `service refused the request: ${answer.error}` } : answer
       }
       if (resp.status === 429) {
@@ -208,7 +199,12 @@ async function askAll(report, toCheck, o) {
     const batch = sent.slice(i, i + BATCH)
     if (down < 2) report.sent += batch.length
     const answer = down >= 2 ? { why: 'service not answering, not asked again in this run' } : await askBatch(batch, o)
-    if (answer.verdicts) { down = 0; applyVerdicts(report, batch, answer.verdicts); continue }
+    if (answer.verdicts) {
+      down = 0
+      if (answer.dataGap) report.dataGaps.add(answer.dataGap)
+      applyVerdicts(report, batch, answer.verdicts)
+      continue
+    }
     down++
     for (const e of batch) gap(report, 'service', answer.why, `${e.name}@${e.version}`)
   }

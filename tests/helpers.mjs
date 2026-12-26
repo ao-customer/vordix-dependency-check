@@ -61,9 +61,9 @@ export async function stub(handler) {
 }
 
 export const label = (p) => `${p.ecosystem === 'go' ? 'golang' : p.ecosystem}/${p.name} ${p.version}`.slice(0, 120) // the service cuts here
-export const reply = (res, verdicts) => {
+export const reply = (res, verdicts, more = {}) => {
   res.setHeader('content-type', 'application/json')
-  res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: JSON.stringify({ verdicts }) }] } }))
+  res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: JSON.stringify({ verdicts, ...more }) }] } }))
 }
 /** Names with "malware", "ghost" and "vuln" in them get those verdicts; all others have no known problem. */
 export const smart = (packages, res) => reply(res, packages.map((p) => {
@@ -91,4 +91,11 @@ export async function check(files, env = {}, handler = smart) {
   const r = repo(files)
   const out = await run({ ...r.env, VORDIX_SECURITY_URL: s.url, ...env }, { cwd: r.dir })
   return { ...out, sent: sent(s), get gaps() { return this.text.split('### ❔ Not checked')[1]?.split('<details>')[0] ?? '' }, text: plainText(out.summary).replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&') }
+}
+
+/** What the service says about a malware pin that the registry took down; the last one is cut as in a large answer. */
+export const TAKEN_DOWN = {
+  'a report of the pinned version, npm has its placeholder': 'malware (MAL-2026-1), malware in this version',
+  'a quarantine with a report': 'quarantined by PyPI: reported as malware (MAL-2026-123456). PyPI holds the project as generally unsafe for use',
+  'the same, cut': 'quarantined by PyPI: reported as malware (MAL-2026-123456). PyPI holds'.slice(0, 60),
 }

@@ -6,11 +6,11 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { run } from '../check.mjs'
+import { askBatch, run } from '../check.mjs'
 import { parseLockfile } from '../lockfiles.mjs'
 import { parseSettings } from '../registry-settings.mjs'
 import { clean, md } from '../report.mjs'
-import { HERE, fixture, git, label, npmLock, plainText, reply, repo, sent, smart, stub } from './helpers.mjs'
+import { HERE, check, fixture, git, label, npmLock, plainText, reply, repo, sent, smart, stub } from './helpers.mjs'
 
 const SCRIPT = join(HERE, '..', 'check.mjs')
 const noSleep = { sleep: async () => {} }
@@ -255,6 +255,55 @@ describe('settings and other files', () => {
 describe('the service does not help', () => {
   const lock = () => repo({ head: { 'package-lock.json': npmLock({ a: '1.0.0', b: '1.0.0' }) } })
 
+  it('knows of a gap in its own data: a note in the summary once, and never a failed job (AO-2987)', async () => {
+    const said = '495 records that OSV lists for npm are missing or outdated here. This answer can be incomplete.'
+    const files = { root: { 'package-lock.json': npmLock({ a: '1.0.0' }) }, head: { 'package-lock.json': npmLock({ a: '1.0.0', ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`b${i}`, '1.0.0'])) }) } }
+    const answer = (gap) => (packages, res) => reply(res, packages.map((p) => ({ package: label(p), verdict: 'no_known_problem' })), { data_gap: gap })
+    for (const closed of ['false', 'true']) {
+      const out = await check(files, { 'INPUT_FAIL-CLOSED': closed, 'INPUT_FAIL-ON': 'malware,not-existing,vulnerable' }, answer(said))
+      assert.equal(out.code, 0)
+      assert.equal(out.notChecked, 0)
+      assert.equal(out.text.split(said).length, 2) // two requests, one line
+      assert.match(out.text, /^## ✅ Passed: no known problem in 20 packages/)
+      assert.match(out.text, /### ℹ️ Our data has a gap/)
+    }
+    const hostile = await check(files, {}, answer('<img src=x> [a](http://x) @team ::error::'))
+    assert.doesNotMatch(ours(hostile.summary), /<img|\]\(http|(?<!\\)@team|::error/)
+    for (const odd of [undefined, '', 7, { a: 1 }]) assert.doesNotMatch((await check(files, {}, answer(odd))).text, /has a gap/)
+  })
+
+  it('names packages in groups in a long answer: each keeps its verdict and its note (AO-2979)', async () => {
+    const wait = 'too new to judge, do not install it yet: released less than 3 days ago'
+    const clean = { verdict: 'no_known_problem', reason: 'no known vulnerability in our sources (not proof of safety)' }
+    const names = ['@scope/a', '@scope/b', 'c', 'evil', 'new1', 'new2', 'open']
+    const files = { root: {}, head: { 'package-lock.json': npmLock(Object.fromEntries(names.map((n) => [n, '1.0.0']))) } }
+    const evil = { package: 'npm/evil 1.0.0', verdict: 'do_not_install', reason: 'malware (MAL-1), malware: remove it' }
+    const groups = [{ ...clean, packages: ['npm/c 1.0.0'], by_prefix: { 'npm/@scope/': ['a 1.0.0', 'b 1.0.0'] } }, { verdict: 'not_checked', reason: 'lookup limit', packages: ['npm/open 1.0.0'] }]
+    const standsFor = { package: '1 packages, named in verdict_groups', verdict: 'not_checked', reason: 'lookup limit', count: 1 } // no package of the pull request has this name
+    const byName = { verdicts: [evil, standsFor], too_new_to_judge: [{ verdict: 'no_known_problem', note: wait, packages: ['npm/new1 1.0.0', 'npm/new2 1.0.0'] }], verdict_groups: groups }
+    const byMark = { too_new_to_judge: [{ age_note: 'too new: wait', note: wait, count: 2 }], verdict_groups: groups,
+      verdicts: [evil, ...['new1', 'new2'].map((n) => ({ package: `npm/${n} 1.0.0`, ...clean, age_note: 'too new: wait' }))] }
+    for (const { verdicts, ...more } of [byName, byMark]) {
+      const out = await check(files, {}, (packages, res) => reply(res, verdicts, more))
+      assert.equal(out.line, '❌ Failed: 1 package with malware')
+      assert.equal(out.notChecked, 1)
+      assert.ok(out.text.includes('open@1.0.0') && out.text.includes('not checked: lookup limit') && !out.text.includes('no verdict in the answer'), out.text)
+      for (const n of ['new1', 'new2']) assert.ok(out.text.includes(`- **${n}** 1.0.0: Too new to judge, do not install it yet: released less than 3 days ago`), out.text)
+      assert.ok(out.text.includes('**5** with no known problem'), out.text)
+    }
+    for (const odd of [7, 'x', [null, 7, {}, { verdict: 7, packages: ['npm/c 1.0.0'] }, { ...clean, packages: 'npm/c 1.0.0', by_prefix: 7 }, { ...clean, packages: [7], by_prefix: { a: 7 } }]]) {
+      const out = await check(files, {}, (packages, res) => reply(res, [evil], { verdict_groups: odd, too_new_to_judge: odd }))
+      assert.equal(out.notChecked, 6) // a package without a verdict is never called checked
+    }
+  })
+
+  it('is asked with the version of the action: only then it names packages in groups (AO-2979)', async () => {
+    const agents = []
+    await askBatch([{ eco: 'npm', name: 'a', version: '1.0.0' }], { url: 'http://x', now: () => 0, deadline: 1, sleep: async () => {},
+      fetchImpl: async (_, { headers }) => { agents.push(headers['user-agent']); return new Response('{}', { status: 400 }) } })
+    assert.match(agents.join(), /^vordix-dependency-check-action\/\d+\.\d+\.\d+$/)
+  })
+
   it('is down: not checked, the job passes; fail-closed fails it', async () => {
     const s = await stub(smart)
     await new Promise((r) => s.server.close(r))
@@ -265,6 +314,19 @@ describe('the service does not help', () => {
     assert.match(out.summary, /### ❔ Not checked \(2\)/)
     assert.match(out.summary, /service not reachable/)
     assert.equal((await run({ ...env, 'INPUT_FAIL-CLOSED': 'true' }, { cwd: r.dir, ...noSleep })).code, 1)
+  })
+
+  it('restarts (502 or 503): asks three times, then not checked; fail-closed fails it', async () => {
+    for (const status of [502, 503]) {
+      const s = await stub((_p, res) => { res.statusCode = status; res.setHeader('retry-after', '5'); res.end('{"error":"unavailable"}') })
+      const r = lock()
+      const env = { ...r.env, VORDIX_SECURITY_URL: s.url }
+      const out = await run(env, { cwd: r.dir, ...noSleep })
+      assert.equal(out.code, 0)
+      assert.match(out.summary, /### ❔ Not checked \(2\)/)
+      assert.match(out.summary, new RegExp(`service answered HTTP ${status}`))
+      assert.equal((await run({ ...env, 'INPUT_FAIL-CLOSED': 'true' }, { cwd: r.dir, ...noSleep })).code, 1)
+    }
   })
 
   it('answers 429: waits for Retry-After, then gets the answer', async () => {
@@ -341,7 +403,7 @@ describe('hostile input', () => {
     const answers = {
       old: { verdict: 'use_instead', reason: '5 known vulnerabilities, worst critical', use: '9.9.9', use_age: '8 months', use_note: '9.9.9 clears all 5 known vulnerabilities of 1.0.0.', version_facts: facts('7 years') },
       stuck: { verdict: 'vulnerable', reason: '1 known vulnerability, worst medium', warnings: ['version 1.0.0 is deprecated in the npm registry: it still installs, but its maintainers advise another version'] },
-      young: { verdict: 'no_known_problem', age_note: '1.0.0 was released 7 hours ago', version_facts: facts('7 hours') },
+      young: { verdict: 'no_known_problem', age_note: 'too new to judge, do not install it yet (1.0.0 is 7 hours old). Take 0.9.0 (9 days old, no known problem), or ask the user first. In the 8 big package attacks of 2026 the first report in our sources came 2 to 20 hours after the release', version_facts: facts('7 hours') },
       plain: { verdict: 'no_known_problem', version_facts: facts('2 years') },
       odd: { verdict: 'no_known_problem', version_facts: 'x', warnings: 'x' },
     }
@@ -354,7 +416,8 @@ describe('hostile input', () => {
     assert.ok(text.includes('| **old** | 1.0.0<br>7 years old | **9.9.9**<br>8 months old | 🔴 [5 known vulnerabilities, worst critical](https://security.vordix.ai/packages/npm/old)<br>9.9.9 fixes all 5 |'), text)
     assert.ok(text.includes('| **stuck** | 1.0.0 | No version to propose | 🟡 [1 known vulnerability, worst medium](https://security.vordix.ai/packages/npm/stuck)<br>Deprecated in the npm registry: its maintainers advise another version |'), text)
     assert.ok(text.indexOf('**old**') < text.indexOf('**stuck**'), 'the worst comes first')
-    assert.ok(text.includes('### 👀 No known problem, but look at these (1)') && text.includes('- **young** 1.0.0: released 7 hours ago'), text)
+    assert.ok(text.includes('### 👀 No known problem, but look at these (1)') && text.includes('- **young** 1.0.0: Too new to judge, do not install it yet (1.0.0 is 7 hours old). Take 0.9.0 (9 days old, no known problem), or ask the user first\n'), text)
+    assert.equal(text.split('In the 8 big package attacks of 2026').length, 2, 'the reason stands once, above the list')
     assert.ok(text.includes('**3** with no known problem'))
   })
 
@@ -393,6 +456,35 @@ describe('hostile input', () => {
     assert.ok(row('every-version').endsWith(`| Every version of this package is malware (MAL-2). | Remove it. ${stolen} |`), text)
     assert.ok(row('removed').endsWith(`| Malware (MAL-3) in this package, and the registry no longer has it: no version is one to install | Remove it. ${stolen} |`), text)
     assert.ok(row('holder').endsWith('| The registry took this package down. Only an empty placeholder is left. | Remove it. |'), text)
+  })
+
+  it('never calls a quarantine or a removal malware without a report (AO-2976)', async () => {
+    const why = 'The reason is not known to us: do not install it from a cache or another source'
+    const reported = 'Versions of this package are reported as malware (MAL-9): do not install it from a cache or another source'
+    const held = 'quarantined by PyPI: PyPI holds the project as generally unsafe for use and offers no file of it. '
+    const answers = {
+      held: { verdict: 'do_not_install', reason: held + why },
+      heldbad: { verdict: 'do_not_install', reason: held + reported },
+      holder: { verdict: 'do_not_install', reason: "the registry's answer: placeholder (npm security-holder for a removed package)" },
+      gone: { verdict: 'does_not_exist', reason: `removed from npm: version 1.0.0 was published there (2026-12-24) and npm no longer offers it. ${why}` },
+      ghost: { verdict: 'does_not_exist', reason: 'version 1.0.0 of ghost is not in the npm registry' },
+    }
+    const s = await stub((p, res) => reply(res, p.map((x) => ({ package: label(x), ...answers[x.name] }))))
+    const go = async (...names) => {
+      const r = repo({ head: { 'package-lock.json': npmLock(Object.fromEntries(names.map((n) => [n, '1.0.0']))) } })
+      const out = await run({ ...r.env, VORDIX_SECURITY_URL: s.url }, { cwd: r.dir })
+      return { line: out.line, text: plainText(out.summary) }
+    }
+    const { line, text } = await go('held', 'holder', 'gone', 'ghost')
+    assert.equal(line, '❌ Failed: 2 packages that the registry blocked, 1 package that was removed from the registry, 1 package that does not exist')
+    assert.ok(!/malware|stolen/i.test(text.replace(/`fail-on`.*/g, '')), text)
+    const row = (all, name) => all.split('\n').find((l) => l.startsWith(`| [**${name}**]`) || l.startsWith(`| **${name}**`))
+    assert.match(row(text, 'held'), /PyPI put this project in quarantine[^|]*\| Remove it\. Do not install it from a cache or another source\. \|$/)
+    assert.match(row(text, 'gone'), /Removed from npm: version 1\.0\.0 was published there[^|]*\| Do not install it[^|]*\|$/)
+    assert.ok(!row(text, 'gone').includes('private package') && row(text, 'ghost').includes('private package'))
+    const bad = await go('heldbad')
+    assert.equal(bad.line, '❌ Failed: 1 package with malware')
+    assert.match(row(bad.text, 'heldbad'), /quarantine[^|]*reported as malware \(MAL-9\)[^|]*\|[^|]*passwords as stolen\./)
   })
 
   it('gives one number of "not checked" in the title, the counts and the log, and says what skip accepts', async () => {
