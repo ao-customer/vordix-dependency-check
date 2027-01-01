@@ -183,5 +183,5 @@ node tests/live.mjs              # asks the real service with two lockfile texts
 
 ## Help and licence
 
-hello@vordix.ai · [MIT](LICENSE). The licence covers the files of this repository, not the service security.vordix.ai or its
+[Contact form](https://vordix.ai/gateway#contact) · [MIT](LICENSE). The licence covers the files of this repository, not the service security.vordix.ai or its
 data.
